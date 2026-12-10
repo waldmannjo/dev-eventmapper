@@ -29,7 +29,7 @@ from sklearn.preprocessing import normalize
 from sentence_transformers import CrossEncoder
 import streamlit as st  # For model caching
 
-from codes import CODES  # Importiert codes.py aus dem Hauptverzeichnis
+from codes import CODES
 from rank_bm25 import BM25Okapi
 from backend.synonyms import CONTENT_NORMALIZATION
 
@@ -39,6 +39,7 @@ EMB_DIMENSIONS = 1024  # Reduced from 3072 for cost savings (67% reduction)
 # LOW_CONF_THRESHOLD = 0.60
 CROSS_ENCODER_MODEL_NAME = "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"
 HISTORY_FILE = "examples/CES_Umschlüsselungseinträge_all.xlsx"
+_CODE_DEFINITIONS = {code: details for code, _, details in CODES}
 
 def sigmoid(x):
     return 1 / (1 + np.exp(-x))
@@ -343,6 +344,13 @@ def _needs_review(source, confidence, candidates):
     return True
 
 
+def _mapping_candidates(indices, scores):
+    return [
+        {"code": CODES[idx][0], "desc": CODES[idx][1], "score": float(score)}
+        for idx, score in zip(indices[:3], scores[:3])
+    ]
+
+
 def _format_candidates(candidates):
     return "\n".join(f"{c['code']} {c['score']:.2f}" for c in candidates)
 
@@ -361,7 +369,7 @@ def _parse_llm_reasoning(value):
 def _apply_llm_result(df, idx, result):
     """Write one LLM result into its row; an invalid response keeps the pre-LLM code."""
     new_code = result["code"] if result else None
-    if new_code and any(c[0] == new_code for c in CODES):
+    if isinstance(new_code, str) and new_code in _CODE_DEFINITIONS:
         df.at[idx, "final_code"] = new_code
         df.at[idx, "confidence"] = result["confidence"]
         df.at[idx, "source"] = "llm-batch"
@@ -384,6 +392,12 @@ async def classify_single_row(async_client, row_text, candidates, hist_str, mode
             f"- {c['code']} ({c['desc']}) — similarity: {c['score']:.0%}"
             for c in candidates
         ])
+        definitions = "\n".join(
+            f"- {candidate['code']}: {_CODE_DEFINITIONS[candidate['code']]}"
+            for candidate in candidates if candidate["code"] in _CODE_DEFINITIONS
+        ) if len(candidates) <= 3 else ""
+        if definitions:
+            cand_str += f"\n\nCatalog definitions:\n{definitions}"
         if len(candidates) >= 2:
             gap = candidates[0]['score'] - candidates[1]['score']
             if gap < 0.05:
@@ -481,6 +495,9 @@ async def run_llm_batch_async(api_key, tasks_data, model_name, progress_callback
 def run_mapping_step4(client, df, model_name, threshold: float = 0.60, progress_callback=None, config=None, *, history=None):
     if df.empty: return df, {"step4_embed": {"input_tokens": 0, "output_tokens": 0, "model": EMB_MODEL}, "step4_llm": None}
 
+    original_index = df.index
+    df = df.reset_index(drop=True).copy()
+
     # Merge config with defaults
     default_config = {
         "use_multilingual_ce": True,
@@ -507,8 +524,12 @@ def run_mapping_step4(client, df, model_name, threshold: float = 0.60, progress_
     if progress_callback: progress_callback(0.05, "Loading resources & embeddings...")
 
     # Ressourcen laden
-    ce_model = load_cross_encoder()
     df_hist, hist_vecs = load_history_examples(client) if history is None else history
+    if df_hist is not None and hist_vecs is not None:
+        supported = df_hist["AEB Event Code"].isin(_CODE_DEFINITIONS)
+        if not supported.all():
+            df_hist = df_hist.loc[supported]
+            hist_vecs = hist_vecs[supported.to_numpy()]
 
     # Find text column
     if "Description" not in df.columns:
@@ -525,17 +546,18 @@ def run_mapping_step4(client, df, model_name, threshold: float = 0.60, progress_
 
     # 2. Embed Input (Enhanced Context)
     input_texts = []
+    structured_inputs = []
     raw_input_texts_for_ce = []
 
     for _, row in df.iterrows():
         parts = []
-        if "Statuscode" in df.columns:
-            parts.append(f"Status code: {row['Statuscode']}")
-        if "Reasoncode" in df.columns:
-            parts.append(f"Reason code: {row['Reasoncode']}")
-        parts.append(f"Description: {row['Description']}")
+        for name, label in (("Statuscode", "Status code"), ("Reasoncode", "Reason code"), ("Description", "Description")):
+            if name in row:
+                value = row[name] if pd.notna(row[name]) else ""
+                parts.append(f"{label}: {value}")
 
         combined_text = ". ".join(parts)
+        structured_inputs.append(combined_text)
         normalized_text = normalize_input(combined_text)
 
         # NOTE: Changing this template requires deleting the embedding cache
@@ -559,10 +581,9 @@ def run_mapping_step4(client, df, model_name, threshold: float = 0.60, progress_
     history_rankings = _rank_history_rows(q_vecs, hist_vecs, max(20, knn_voting_k), knn_threshold)
 
     # Phase 1: k-NN check + collect CE pairs for non-kNN rows
-    non_knn_rows = []  # (row_index_in_df, i_in_q_vecs)
-    all_ce_pairs = []  # all cross-encoder pairs across all non-kNN rows
-    ce_pair_counts = []  # how many CE pairs per non-kNN row
-    top_k_indices_per_row = []  # top_k indices for each non-kNN row
+    non_knn_rows = []
+    top_k_indices_per_row = []
+    top_k_scores_per_row = []
 
     total_items = len(q_vecs)
     for i in range(total_items):
@@ -615,15 +636,8 @@ def run_mapping_step4(client, df, model_name, threshold: float = 0.60, progress_
 
         top_k_idx = np.argsort(combined_scores)[-top_k_prefilter:][::-1]
 
-        # Collect CE pairs for batched prediction
-        ce_pairs_for_row = []
-        for idx in top_k_idx:
-            code_desc = f"{CODES[idx][1]}. {CODES[idx][2]}"
-            ce_pairs_for_row.append([raw_input_texts_for_ce[i], code_desc])
-
-        all_ce_pairs.extend(ce_pairs_for_row)
-        ce_pair_counts.append(len(ce_pairs_for_row))
         top_k_indices_per_row.append(top_k_idx)
+        top_k_scores_per_row.append(combined_scores[top_k_idx])
         non_knn_rows.append(i)
 
         # Placeholders — will be filled in phase 2
@@ -632,103 +646,47 @@ def run_mapping_step4(client, df, model_name, threshold: float = 0.60, progress_
         sources.append(None)
         top_candidates_list.append(None)
 
-    # Phase 2: Batched cross-encoder prediction
-    ce_max_pairs = cfg.get("ce_max_pairs", 10000)
-    total_pairs = len(all_ce_pairs)
-    ce_skipped = total_pairs > ce_max_pairs
+    # Phase 2: Rerank whole rows in bounded batches so unrelated rows do not
+    # change the decision path for an event.
+    if non_knn_rows and cfg["use_multilingual_ce"]:
+        ce_model = load_cross_encoder()
+        code_texts_for_ce = [f"{name}. {details}" for _, name, details in CODES]
+        pair_count = len(top_k_indices_per_row[0])
+        rows_per_batch = max(1, cfg.get("ce_batch_pairs", 2048) // pair_count)
+        for start in range(0, len(non_knn_rows), rows_per_batch):
+            row_positions = non_knn_rows[start:start + rows_per_batch]
+            shortlisted = top_k_indices_per_row[start:start + rows_per_batch]
+            if progress_callback:
+                progress_callback(
+                    0.45 + 0.2 * (start / len(non_knn_rows)),
+                    f"Cross-Encoder re-ranking rows {start + 1}–{start + len(row_positions)} of {len(non_knn_rows)}",
+                )
+            pairs = [
+                [raw_input_texts_for_ce[position], code_texts_for_ce[code_idx]]
+                for position, indices in zip(row_positions, shortlisted)
+                for code_idx in indices
+            ]
+            scores_by_row = ce_model.predict(pairs).reshape(len(row_positions), pair_count)
+            for position, indices, ce_scores in zip(row_positions, shortlisted, scores_by_row):
+                rank = np.argsort(ce_scores)[::-1]
+                sorted_scores = sigmoid(ce_scores[rank])
+                runner_up = sorted_scores[1] if len(sorted_scores) > 1 else sigmoid(-10.0)
+                gap = max(sorted_scores[0] - runner_up, 0.0)
+                pred_codes[position] = CODES[indices[rank[0]]][0]
+                conf_scores[position] = sorted_scores[0] * (0.5 + 0.5 * min(gap / 0.15, 1.0))
+                sources[position] = "emb+ce"
+                top_candidates_list[position] = _mapping_candidates(indices[rank], sorted_scores)
 
-    if all_ce_pairs and not ce_skipped:
-        # Batch CE predictions in chunks to avoid OOM/segfault on large inputs
-        CE_BATCH_SIZE = 2048
-        n_chunks = max(1, (total_pairs + CE_BATCH_SIZE - 1) // CE_BATCH_SIZE)
+    elif non_knn_rows:
         if progress_callback:
-            progress_callback(0.45, f"Cross-Encoder Re-Ranking ({total_pairs} pairs, {n_chunks} batches)...")
-        if total_pairs <= CE_BATCH_SIZE:
-            all_ce_scores = ce_model.predict(all_ce_pairs)
-        else:
-            import time as _time
-            score_chunks = []
-            ce_start = _time.monotonic()
-            pairs_done = 0
-            for chunk_idx, j in enumerate(range(0, total_pairs, CE_BATCH_SIZE)):
-                chunk = all_ce_pairs[j:j + CE_BATCH_SIZE]
-                score_chunks.append(ce_model.predict(chunk))
-                pairs_done += len(chunk)
-                if progress_callback:
-                    prog = 0.45 + 0.20 * ((chunk_idx + 1) / n_chunks)
-                    elapsed = _time.monotonic() - ce_start
-                    rate = pairs_done / elapsed if elapsed > 0 else 0
-                    eta = (total_pairs - pairs_done) / rate if rate > 0 else 0
-                    progress_callback(
-                        prog,
-                        f"Cross-Encoder Re-Ranking — Batch {chunk_idx + 1}/{n_chunks} "
-                        f"({pairs_done}/{total_pairs} pairs, {rate:.0f} pairs/s, ETA {eta:.0f}s)"
-                    )
-            all_ce_scores = np.concatenate(score_chunks)
-
-        # Unpack batched results back to per-row scores
-        offset = 0
-        for row_idx_in_loop, i in enumerate(non_knn_rows):
-            count = ce_pair_counts[row_idx_in_loop]
-            ce_scores = all_ce_scores[offset:offset + count]
-            top_k_idx = top_k_indices_per_row[row_idx_in_loop]
-            offset += count
-
-            sorted_indices_in_top_k = np.argsort(ce_scores)[::-1]
-
-            reranked_indices = [top_k_idx[j] for j in sorted_indices_in_top_k]
-            reranked_scores = [ce_scores[j] for j in sorted_indices_in_top_k]
-
-            best_idx = reranked_indices[0]
-            best_score = reranked_scores[0]
-            second_best_score = reranked_scores[1] if len(reranked_scores) > 1 else -10.0
-
-            gap = max(sigmoid(best_score) - sigmoid(second_best_score), 0.0)
-            conf = sigmoid(best_score) * (0.5 + 0.5 * min(gap / 0.15, 1.0))
-
-            pred_codes[i] = CODES[best_idx][0]
-            conf_scores[i] = conf
-            sources[i] = "emb+ce"
-
-            candidates = []
-            for j in range(min(3, len(reranked_indices))):
-                r_idx = reranked_indices[j]
-                candidates.append({
-                    "code": CODES[r_idx][0],
-                    "desc": CODES[r_idx][1],
-                    "score": float(sigmoid(reranked_scores[j]))
-                })
-            top_candidates_list[i] = candidates
-
-    elif all_ce_pairs and ce_skipped:
-        # CE skipped: too many pairs — use embedding+BM25 score directly
-        if progress_callback:
-            progress_callback(0.65, f"Cross-Encoder skipped ({total_pairs} pairs > limit {ce_max_pairs}) — using embedding score...")
-        offset = 0
-        for row_idx_in_loop, i in enumerate(non_knn_rows):
-            count = ce_pair_counts[row_idx_in_loop]
-            top_k_idx = top_k_indices_per_row[row_idx_in_loop]
-            offset += count
-
-            best_idx = top_k_idx[0]
-            best_sim = float(all_sims[i][best_idx])
-            second_sim = float(all_sims[i][top_k_idx[1]]) if len(top_k_idx) > 1 else 0.0
-            gap = max(best_sim - second_sim, 0.0)
-            conf = best_sim * (0.5 + 0.5 * min(gap / 0.15, 1.0))
-
-            pred_codes[i] = CODES[best_idx][0]
-            conf_scores[i] = conf
-            sources[i] = "emb"
-
-            candidates = []
-            for j in range(min(3, len(top_k_idx))):
-                r_idx = top_k_idx[j]
-                candidates.append({
-                    "code": CODES[r_idx][0],
-                    "desc": CODES[r_idx][1],
-                    "score": float(all_sims[i][r_idx])
-                })
-            top_candidates_list[i] = candidates
+            progress_callback(0.65, "Cross-Encoder disabled — using combined retrieval scores...")
+        for position, indices, scores in zip(non_knn_rows, top_k_indices_per_row, top_k_scores_per_row):
+            runner_up = scores[1] if len(scores) > 1 else 0.0
+            gap = max(scores[0] - runner_up, 0.0)
+            pred_codes[position] = CODES[indices[0]][0]
+            conf_scores[position] = float(np.clip(scores[0] * (0.5 + 0.5 * min(gap / 0.15, 1.0)), 0.0, 1.0))
+            sources[position] = "emb"
+            top_candidates_list[position] = _mapping_candidates(indices, scores)
 
     df["final_code"] = pred_codes
     # float64: CE scores are float32, which would store an LLM's 0.70 as 0.6999999
@@ -750,8 +708,8 @@ def run_mapping_step4(client, df, model_name, threshold: float = 0.60, progress_
         # Prepare data for batch processing
         tasks_data = []
         for i, idx in enumerate(unsure_indices):
-            row_text = df.at[idx, 'Description']
             pos_idx = df.index.get_loc(idx)
+            row_text = structured_inputs[pos_idx]
             candidates = top_candidates_list[pos_idx]
 
             # For unknown carriers the CE has no signal — pass all 32 codes so the LLM
@@ -770,7 +728,7 @@ def run_mapping_step4(client, df, model_name, threshold: float = 0.60, progress_
                 hist_str = "\nHistorical examples (for reference):\n" + "\n".join(hist_lines)
 
             # Contrastive example: similar input mapped to a different code
-            top_candidate_code = candidates[0]['code'] if candidates else None
+            top_candidate_code = candidates[0]['code'] if candidates and len(candidates) <= 3 else None
             if top_candidate_code:
                 contrastive = next((neighbor for neighbor in neighbors if neighbor["mapped_code"] != top_candidate_code), None)
                 if contrastive:
@@ -825,4 +783,5 @@ def run_mapping_step4(client, df, model_name, threshold: float = 0.60, progress_
         },
         "step4_llm": llm_usage,
     }
+    df.index = original_index
     return df, step4_usage
