@@ -7,6 +7,7 @@ import csv
 import io
 
 import pandas as pd
+from backend import workflow
 import pytest
 
 from app import _explanation_csv, _explanation_mapping_filename
@@ -47,11 +48,13 @@ def test_explanation_filename_without_identcode():
 
 def test_step4_offers_both_downloads(real_streamlit):
     at = real_streamlit.from_file("app.py", default_timeout=60)
-    at.session_state["current_step"] = 4
-    at.session_state["df_final"] = pd.DataFrame({
+    state = {}
+    workflow.record_final(state, pd.DataFrame({
         "Description": ["Package arrived at depot"], "final_code": ["ARR"],
         "confidence": [0.9], "source": ["emb+ce"], "needs_review": [False],
-    })
+    }))
+    for key, value in state.items():
+        at.session_state[key] = value
     at.run()
     at.sidebar.text_input[0].input("sk-dummy").run()
 
