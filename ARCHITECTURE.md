@@ -41,7 +41,7 @@ Key optimizations:
 - **Vectorized cosine similarity**: Use one matrix operation for the catalog and bounded blocks for history. Reuse history rankings across retrieval and fallback.
 - **Embedding reuse**: Embed repeated query text once per run and reuse public catalog embeddings across Streamlit runs.
 - **Fallback request limit**: `max_llm_rows` in `MAPPER_CONFIG` is optional. When provided, the least confident rows receive fallback first, and remaining eligible rows are marked `llm-deferred` for review.
-- **Batched cross-encoder**: All CE pairs collected in phase 1, single `predict()` call in phase 2
+- **Batched cross-encoder**: Shortlisted rows are reranked in bounded batches. An explicit `ce_max_pairs` setting keeps the older workload limit and marks retrieval-only results for review.
 - **Disk-cached historical embeddings**: `.npy` + `.pkl` files in `examples/` with hash-based invalidation, avoiding re-embedding 11k+ texts on cold start
 - **Streamlit caching** (`@st.cache_resource`) as second-level in-memory cache on top of disk cache
 - Bilingual code definitions in `codes.py` with extensive keyword anchors
@@ -57,7 +57,7 @@ The app uses `st.session_state` to persist data across Streamlit reruns:
 - `df_merged`: Cleaned DataFrame ready for mapping
 - `df_final`: Final mapped results
 
-Each step advances `current_step` only after successful completion. Use `st.rerun()` after state updates to refresh the UI.
+Workflow state tracks analysis, extraction, and merge revisions. Changing a source clears its downstream results. Each stage advances `current_step` after its data passes validation, and Step 4 exports the result for the current merge revision.
 
 ## Configuration
 

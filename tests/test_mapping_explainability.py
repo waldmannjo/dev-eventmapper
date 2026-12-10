@@ -339,3 +339,9 @@ def test_llm_row_budget_exposes_deferred_rows_for_review():
     assert create.await_count == 1
     assert df["source"].tolist() == ["llm-deferred", "llm-batch"]
     assert df["needs_review"].tolist() == [True, True]
+
+
+def test_explicit_legacy_ce_pair_limit_remains_supported():
+    df = _run(["clearwin row"], ce_logits=CLEAR, config={"ce_max_pairs": 1})
+    assert df.loc[0, "source"] == "emb"
+    assert df.loc[0, "needs_review"]

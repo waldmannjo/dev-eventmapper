@@ -65,3 +65,21 @@ def test_returns_parsed_json_and_usage():
 def test_analysis_rejects_malformed_candidates(body):
     with pytest.raises(ValueError, match="candidate"):
         analyze_structure_step1(_make_client(body), "doc text")
+
+
+def test_invalid_analysis_stays_on_source_selection_entry(real_streamlit, monkeypatch):
+    from backend import analyze_structure_step1 as analyzer
+    import backend
+
+    def invalid_analysis(*args, **kwargs):
+        return analyzer(_make_client("[]"), "doc text")
+
+    monkeypatch.setattr(backend, "analyze_structure_step1", invalid_analysis)
+    app = real_streamlit.from_file("app.py", default_timeout=60)
+    app.session_state["raw_text"] = "doc text"
+    app.run()
+    app.sidebar.text_input[0].input("sk-dummy").run()
+    next(button for button in app.button if button.label.startswith("Continue to Step 1")).click().run()
+    assert not app.exception
+    assert app.session_state["current_step"] == 0
+    assert any("Structural analysis returned invalid data" in error.value for error in app.error)

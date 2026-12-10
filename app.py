@@ -29,6 +29,7 @@ from openai import OpenAI, AuthenticationError, RateLimitError, APIConnectionErr
 import backend as logic  # <-- Our new backend module
 from backend import workflow
 from backend.mapper import HISTORY_FILE, CACHE_EMBEDDINGS, CACHE_DF, CACHE_META
+from backend.loader import MAX_TEXT_CHARS
 
 VERSION = "1.1.0"
 
@@ -352,18 +353,33 @@ with _tab_file:
     upload_sig = workflow.file_identity(uploaded_files)
     if uploaded_files and upload_sig != st.session_state.upload_sig:
         with st.spinner("Reading files..."):
-            text = logic.extract_text_from_files(uploaded_files)
-            workflow.set_source(st.session_state, text, "file", ("file", upload_sig))
+            try:
+                text = logic.extract_text_from_files(uploaded_files)
+            except ValueError as e:
+                workflow.clear_source(st.session_state)
+                st.session_state.upload_error = str(e)
+            else:
+                st.session_state.pop("upload_error", None)
+                workflow.set_source(st.session_state, text, "file", ("file", upload_sig))
+                st.success(f"Text extracted from {len(uploaded_files)} file(s) ({len(text)} characters).")
             st.session_state.upload_sig = upload_sig
-            st.success(f"Text extracted from {len(uploaded_files)} file(s) ({len(text)} characters).")
-    elif not uploaded_files and st.session_state.raw_text_source == "file":
-        workflow.clear_source(st.session_state)
+    elif not uploaded_files:
+        st.session_state.pop("upload_error", None)
         st.session_state.upload_sig = ()
-        st.rerun()
+        if st.session_state.raw_text_source == "file":
+            workflow.clear_source(st.session_state)
+            st.rerun()
+    if st.session_state.get("upload_error"):
+        st.error(st.session_state.upload_error)
 
 with _tab_url:
-    _url_input = st.text_input("JSON URL", placeholder="https://api.example.com/translations.json")
-    if st.button("Load URL"):
+    _url_enabled = bool(os.environ.get("EVENTMAPPER_JSON_URLS", "").split())
+    if _url_enabled:
+        st.caption("Use a configured HTTPS JSON endpoint.")
+    else:
+        st.info("URL ingestion requires a configured HTTPS endpoint. You can upload the JSON file instead.")
+    _url_input = st.text_input("Configured JSON URL", disabled=not _url_enabled)
+    if st.button("Load URL", disabled=not _url_enabled):
         if not _url_input.strip():
             st.error("Please enter a URL.")
         else:
@@ -374,11 +390,14 @@ with _tab_url:
                         st.session_state, text, "url",
                         ("url", _url_input.strip(), text),
                     )
+                    st.session_state.pop("upload_error", None)
                     st.success(f"JSON loaded ({len(text)} characters).")
                 except Exception as e:
                     st.error(f"Failed to load URL: {e}")
 
 if st.session_state.raw_text:
+    if len(st.session_state.raw_text) >= MAX_TEXT_CHARS:
+        st.warning(f"The source reached the {MAX_TEXT_CHARS:,}-character limit. Check coverage or split it into smaller runs.")
     if st.session_state.current_step == 0:
         model_step1 = st.selectbox(
             "Select model for structural analysis:",
@@ -411,7 +430,7 @@ if st.session_state.raw_text:
                         st.session_state.stat_candidates_df = _candidates_to_df(
                             [{"name": fallback_name, "description": "Automatically detected"}]
                         )
-                    st.session_state.costs["step1_analysis"] = _make_usage(**raw_usage)
+                    _add_step_cost(st.session_state.costs, "step1_analysis", raw_usage)
                     st.rerun()
                 except AuthenticationError:
                     st.error("Invalid OpenAI API key. Please check your key and try again.")
@@ -425,6 +444,8 @@ if st.session_state.raw_text:
                     st.error("Could not connect to OpenAI. Please check your network connection.")
                 except APIStatusError as e:
                     st.error(f"OpenAI API error {e.status_code}: {e.message}")
+                except ValueError as e:
+                    st.error(f"Structural analysis returned invalid data: {e}")
 
 # =========================================================
 # STEP 1: ANALYSIS RESULT
@@ -568,7 +589,7 @@ if st.session_state.current_step >= 1 and st.session_state.analysis_res:
                                 model_name=model_step2
                             )
                             workflow.record_extraction(st.session_state, ext_res)
-                            st.session_state.costs["step2_extraction"] = _make_usage(**raw_usage)
+                            _add_step_cost(st.session_state.costs, "step2_extraction", raw_usage)
                             st.rerun()
                         except AuthenticationError:
                             st.error("Invalid OpenAI API key. Please check your key and try again.")
@@ -898,8 +919,7 @@ if st.session_state.current_step >= 3:
                         workflow.record_final(st.session_state, df_fin)
                         for key, raw in step4_usage.items():
                             if raw:
-                                # raw is already {"input_tokens", "output_tokens", "model"} — same signature as _make_usage expects
-                                st.session_state.costs[key] = _make_usage(**raw)
+                                _add_step_cost(st.session_state.costs, key, raw)
                         st.rerun()
                     except AuthenticationError:
                         st.error("Invalid OpenAI API key. Please check your key and try again.")
