@@ -92,6 +92,10 @@ os.environ["CURL_CA_BUNDLE"] = ""
 
 This affects OpenAI API calls and Hugging Face model downloads. **Do not remove** unless testing in an environment with proper SSL certificates. The same workaround is mirrored in `tests/conftest.py`.
 
+### JSON URL input
+
+Set `EVENTMAPPER_JSON_URLS` to a space-separated list of exact HTTPS URLs on trusted endpoints. Use the final URL after redirects. Users can upload JSON files for other sources. On a corporate proxy, set `EVENTMAPPER_URL_CA_BUNDLE` to the trusted CA bundle for URL ingestion.
+
 ## Data Files
 
 | File | Purpose |
