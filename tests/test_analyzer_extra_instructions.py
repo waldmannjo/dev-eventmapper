@@ -3,6 +3,7 @@ import sys, os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from unittest.mock import MagicMock
+import pytest
 from backend.analyzer import analyze_structure_step1
 
 
@@ -58,3 +59,9 @@ def test_returns_parsed_json_and_usage():
     assert usage["input_tokens"] == 10
     assert usage["output_tokens"] == 5
     assert usage["model"] == "gpt-5.4-mini-2026-03-17"
+
+
+@pytest.mark.parametrize("body", ["[]", "{}", '{"status_candidates": [123], "reason_candidates": []}'])
+def test_analysis_rejects_malformed_candidates(body):
+    with pytest.raises(ValueError, match="candidate"):
+        analyze_structure_step1(_make_client(body), "doc text")

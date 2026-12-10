@@ -1,5 +1,6 @@
 # tests/test_file_loader.py
 import json
+import pytest
 from unittest.mock import MagicMock
 from backend.loader import extract_text_from_file, extract_text_from_files
 
@@ -20,9 +21,9 @@ def test_json_file_pretty_printed():
     assert '"label": "Zugestellt"' in result
 
 
-def test_json_file_invalid_returns_error():
-    result = extract_text_from_file(_make_file("bad.json", b"not json"))
-    assert result.startswith("Error reading file:")
+def test_json_file_invalid_raises_instead_of_becoming_document_text():
+    with pytest.raises(ValueError, match="bad.json"):
+        extract_text_from_file(_make_file("bad.json", b"not json"))
 
 
 def test_json_file_truncated_to_100k():
@@ -40,9 +41,9 @@ def test_xml_file_pretty_printed():
     assert "Delivered" in result
 
 
-def test_xml_file_invalid_returns_error():
-    result = extract_text_from_file(_make_file("bad.xml", b"<unclosed>"))
-    assert result.startswith("Error reading file:")
+def test_xml_file_invalid_raises_instead_of_becoming_document_text():
+    with pytest.raises(ValueError, match="bad.xml"):
+        extract_text_from_file(_make_file("bad.xml", b"<unclosed>"))
 
 
 def test_xml_entity_expansion_blocked():
@@ -52,9 +53,8 @@ def test_xml_entity_expansion_blocked():
         b'<!DOCTYPE root [<!ENTITY x "EXPANDED">]>'
         b'<root>&x;</root>'
     )
-    result = extract_text_from_file(_make_file("entity.xml", payload))
-    assert "EXPANDED" not in result            # entity was not expanded
-    assert result.startswith("Error reading file:")  # rejected, not silently processed
+    with pytest.raises(ValueError, match="entity.xml"):
+        extract_text_from_file(_make_file("entity.xml", payload))
 
 
 def test_xml_file_truncated_to_100k():
@@ -94,3 +94,8 @@ def test_multiple_files_truncated_to_100k_total():
 
 def test_no_files_returns_empty():
     assert extract_text_from_files([]) == ""
+
+
+def test_empty_document_is_rejected():
+    with pytest.raises(ValueError, match="empty.txt"):
+        extract_text_from_file(_make_file("empty.txt", b" "))
