@@ -122,6 +122,15 @@ def _make_usage(input_tokens: int, output_tokens: int, model: str) -> dict:
     }
 
 
+def _add_step_cost(costs, step, raw_usage):
+    charge = _make_usage(**raw_usage)
+    previous = costs.get(step)
+    if previous:
+        for field in ("input_tokens", "output_tokens", "cost_usd"):
+            charge[field] += previous[field]
+    costs[step] = charge
+
+
 def _format_tokens(n: int) -> str:
     """Format token count with 'k' suffix above 999."""
     if n > 999:
@@ -706,7 +715,7 @@ if st.session_state.current_step >= 3:
 
         # --- B. AI TRANSFORMATION ---
         with st.expander("🛠️ Transform Data (AI Assistant)", expanded=False):
-            st.info("Describe how the columns should be modified.")
+            st.info("Describe the change, then review the safe transformation preview before applying it.")
 
             # Example suggestions for the user
             example_prompt = "Append reason code to status code. If reason is empty, use '00', otherwise use reason."
@@ -720,26 +729,28 @@ if st.session_state.current_step >= 3:
                 key="model_step3_trans"
             )
 
-            if st.button("✨ Execute"):
-                if user_instruction:
-                    with st.spinner("AI generating and applying Pandas code..."):
+            if st.button("✨ Preview transformation"):
+                if user_instruction.strip():
+                    st.session_state.pop("df_merged_transform_preview", None)
+                    st.session_state.pop("df_merged_transform_preview_source", None)
+                    with st.spinner("AI is preparing a safe transformation preview..."):
                         try:
-                            # Apply transformation
                             new_df, raw_usage = logic.apply_ai_transformation(
                                 client,
                                 st.session_state.df_merged,
                                 user_instruction,
                                 model_name=model_step3_trans
                             )
-                            st.session_state.costs["step3_transform"] = _make_usage(**raw_usage)  # last transform wins
-
-                            # Check result
+                            _add_step_cost(st.session_state.costs, "step3_transform", raw_usage)
                             if new_df.equals(st.session_state.df_merged):
-                                st.warning("The AI made no changes (code may be faulty or condition not met).")
+                                st.warning("The preview contains no changes.")
                             else:
-                                workflow.record_transformed(st.session_state, new_df)
-                                st.success("Transformation applied!")
-                                st.rerun()
+                                st.session_state.df_merged_transform_preview = new_df
+                                st.session_state.df_merged_transform_preview_source = st.session_state.workflow_merged_revision
+                                st.success("Preview ready. Review it below, then apply or discard it.")
+                        except logic.TransformationError as e:
+                            _add_step_cost(st.session_state.costs, "step3_transform", e.usage)
+                            st.error(f"Transformation was not applied: {e}")
                         except AuthenticationError:
                             st.error("Invalid OpenAI API key. Please check your key and try again.")
                         except RateLimitError as e:
@@ -752,6 +763,24 @@ if st.session_state.current_step >= 3:
                             st.error("Could not connect to OpenAI. Please check your network connection.")
                         except APIStatusError as e:
                             st.error(f"OpenAI API error {e.status_code}: {e.message}")
+
+            if "df_merged_transform_preview" in st.session_state:
+                st.caption(f"Transformation preview ({len(st.session_state.df_merged_transform_preview)} rows total)")
+                st.dataframe(st.session_state.df_merged_transform_preview.head(), width='stretch')
+                col_apply, col_discard = st.columns(2)
+                with col_apply:
+                    if st.button("✅ Apply preview"):
+                        if st.session_state.df_merged_transform_preview_source == st.session_state.workflow_merged_revision:
+                            workflow.record_transformed(st.session_state, st.session_state.df_merged_transform_preview)
+                            st.success("Transformation applied!")
+                            st.rerun()
+                        else:
+                            st.warning("The data changed since this preview. Create a new preview before applying it.")
+                with col_discard:
+                    if st.button("Discard preview"):
+                        del st.session_state.df_merged_transform_preview
+                        del st.session_state.df_merged_transform_preview_source
+                        st.rerun()
 
             if st.button("↩️ Undo Last Change"):
                 if workflow.undo_transform(st.session_state):
