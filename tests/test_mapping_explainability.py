@@ -4,7 +4,7 @@ Explainability columns written by run_mapping_step4 (plan changes 3 and 4):
 - needs_review: per-source review rule
     history-knn  consensus vote share below 0.80
     emb+ce       gap between best and second-best sigmoid score below 0.05
-    emb          always (cross-encoder skipped)
+    emb          always (cross-encoder disabled)
     llm-batch    always (LLM self-reported confidence does not separate good from bad)
     llm-failed   always
 - candidates:  top-3 pre-LLM candidates, one "CODE score" per line
@@ -79,12 +79,12 @@ def _llm_response(payload):
 
 
 def _run(descriptions, *, threshold=0.0, history=(None, None), ce_logits=None,
-         llm_create=None, config=None):
+         llm_create=None, config=None, index=None):
     df = pd.DataFrame({
         "Statuscode": [str(i) for i in range(len(descriptions))],
         "Reasoncode": ["A"] * len(descriptions),
         "Description": descriptions,
-    })
+    }, index=index)
     mock_bm25 = Mock()
     mock_bm25.get_scores.return_value = np.linspace(0.0, 1.0, len(CODES))
     ce = Mock(predict=_ce_predict_by_query(ce_logits or {}))
@@ -144,7 +144,7 @@ def test_emb_ce_close_runner_up_needs_review():
 
 
 def test_emb_row_always_needs_review():
-    df = _run(["clearwin row"], ce_logits=CLEAR, config={"ce_max_pairs": 1})
+    df = _run(["clearwin row"], ce_logits=CLEAR, config={"use_multilingual_ce": False})
 
     assert df.loc[0, "source"] == "emb"
     assert df.loc[0, "needs_review"] == True
@@ -292,3 +292,41 @@ def test_one_bad_llm_result_fails_only_its_row():
     assert df.loc[0, "final_code"] == baseline.loc[0, "final_code"]
     assert df.loc[0, "confidence"] == baseline.loc[0, "confidence"]
     assert df.loc[1, "final_code"] == LLM_CODE
+
+
+def test_unsupported_history_labels_are_never_returned():
+    history = _history(["MWP"] * 5, [1.0] * 5)
+    df = _run([HIST_MARKER], history=history, ce_logits={HIST_MARKER: [3.0, -5.0]})
+    assert df.loc[0, "final_code"] in {code for code, _, _ in CODES}
+    assert df.loc[0, "source"] == "emb+ce"
+
+
+def test_fallback_prompt_preserves_the_structured_carrier_row():
+    create = AsyncMock(return_value=_llm_response({"code": LLM_CODE, "confidence": 0.9}))
+    _run(["clearwin row"], threshold=1.0, ce_logits=CLEAR, llm_create=create)
+    prompt = create.call_args.kwargs["input"]
+    assert "Status code: 0" in prompt
+    assert "Reason code: A" in prompt
+    assert "Description: clearwin row" in prompt
+
+
+def test_cross_encoder_runs_in_chunks_without_skipping_large_jobs():
+    df = _run(["clearwin row", "closecall row"], ce_logits={**CLEAR, **CLOSE}, config={"ce_batch_pairs": 10})
+    assert df["source"].tolist() == ["emb+ce", "emb+ce"]
+
+
+def test_cross_encoder_can_be_disabled_explicitly():
+    df = _run(["clearwin row"], config={"use_multilingual_ce": False})
+    assert df.loc[0, "source"] == "emb"
+    assert df.loc[0, "needs_review"]
+
+
+def test_llm_fallback_keeps_rows_with_repeated_input_index_distinct():
+    create = AsyncMock(side_effect=[
+        _llm_response({"code": "ARR", "confidence": 0.8}),
+        _llm_response({"code": "IOD", "confidence": 0.9}),
+    ])
+    df = _run(["clearwin row", "closecall row"], threshold=1.0, ce_logits={**CLEAR, **CLOSE},
+              llm_create=create, index=[10, 10])
+    assert df.index.tolist() == [10, 10]
+    assert df["final_code"].tolist() == ["ARR", "IOD"]
