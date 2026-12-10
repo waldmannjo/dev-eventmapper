@@ -131,9 +131,14 @@ pytest tests/ -v
 # Run integration tests only
 pytest tests/test_integration_phase1.py -v -m integration
 
-# Validate accuracy on historical data (requires OPENAI_API_KEY)
+# Inspect the evaluation split without provider calls
+python scripts/validate_phase1.py --prepare-only
+
+# Evaluate against the held-out rows (requires OPENAI_API_KEY)
 python scripts/validate_phase1.py
 ```
+
+The bundled history workbook supports a normalized-description holdout. For carrier-level evaluation, pass a labeled workbook with explicit carrier identity using `--data workbook.xlsx --group-column Carrier`. The evaluator builds the retrieval index from the training split and removes normalized descriptions shared with the holdout from that index. Evaluation consumes provider tokens unless `--prepare-only` is set.
 
 ### Debug Mode
 Sidebar -> "Test: Mapping direkt" allows direct CSV/Excel upload to skip to Step 3. Useful for iterating on mapping logic without re-running extraction.
