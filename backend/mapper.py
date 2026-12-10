@@ -25,6 +25,7 @@ def _patched_get_session():
 _hf_http.get_session = _patched_get_session
 
 from sklearn.metrics.pairwise import cosine_similarity
+from sklearn.preprocessing import normalize
 from sentence_transformers import CrossEncoder
 import streamlit as st  # For model caching
 
@@ -168,6 +169,15 @@ def embed_texts(client, texts, batch_size=500, dimensions=None):
     }
     return np.array(all_embeddings), raw_usage
 
+def _embed_unique_queries(client, texts):
+    unique = list(dict.fromkeys(texts))
+    vectors, usage = embed_texts(client, unique)
+    if len(unique) == len(texts):
+        return vectors, usage
+    positions = {text: i for i, text in enumerate(unique)}
+    return vectors[[positions[text] for text in texts]], usage
+
+
 CACHE_DIR = os.path.join(os.path.dirname(HISTORY_FILE))
 CACHE_EMBEDDINGS = os.path.join(CACHE_DIR, "history_embeddings.npy")
 CACHE_DF = os.path.join(CACHE_DIR, "history_df.pkl")
@@ -240,6 +250,41 @@ def load_history_examples(_client):
         print(f"History Loading Error: {e}")
         return None, None
 
+def _rank_history_rows(query_vectors, history_vectors, limit, knn_threshold, block_size=128):
+    """Search in bounded blocks and keep only the neighbors needed by callers."""
+    if history_vectors is None or len(history_vectors) == 0:
+        return None
+
+    # Match sklearn cosine similarity's common floating-point dtype before normalization.
+    dtype = np.float32 if query_vectors.dtype == history_vectors.dtype == np.float32 else np.float64
+    history_transposed = normalize(history_vectors.astype(dtype, copy=False)).T
+    query_unit = normalize(query_vectors.astype(dtype, copy=False))
+    neighbors = []
+    for start in range(0, len(query_unit), block_size):
+        block = query_unit[start:start + block_size]
+        block_scores = block @ history_transposed
+        for vector, scores in zip(block, block_scores):
+            ordered = np.argsort(scores)[::-1]
+            boundary = scores[ordered[:limit + 1]]
+            # Keep the existing single-row calculation when floating point differences
+            # could change a tie or move the best neighbor across the k-NN threshold.
+            tolerance = 100 * np.finfo(scores.dtype).eps
+            if np.any(np.abs(np.diff(boundary)) <= tolerance) or abs(boundary[0] - knn_threshold) <= tolerance:
+                scores = (vector.reshape(1, -1) @ history_transposed).ravel()
+                ordered = np.argsort(scores)[::-1]
+            positions = ordered[:limit].copy()
+            neighbors.append((positions, scores[positions]))
+    return neighbors
+
+
+def _historical_matches(df_hist, ranking, top_k):
+    positions, scores = ranking
+    return [
+        {"input": row["Description"], "mapped_code": row["AEB Event Code"], "score": score}
+        for row, score in zip(df_hist.iloc[positions[:top_k]].to_dict("records"), scores[:top_k])
+    ]
+
+
 def get_similar_historical_entries(query_vec, df_hist, hist_vecs, top_k=3):
     """
     Finds the most similar historical examples for a query vector.
@@ -255,16 +300,9 @@ def get_similar_historical_entries(query_vec, df_hist, hist_vecs, top_k=3):
     # Top K indices
     top_indices = np.argsort(sims)[-top_k:][::-1]
     
-    examples = []
-    for idx in top_indices:
-        row = df_hist.iloc[idx]
-        examples.append({
-            "input": row['Description'],
-            "mapped_code": row['AEB Event Code'],
-            "score": sims[idx]
-        })
-        
-    return examples
+    return _historical_matches(df_hist, (top_indices, sims[top_indices]), top_k)
+
+
 
 def find_contrastive_example(query_vec, df_hist, hist_vecs, top_candidate_code, top_k=20):
     """
@@ -504,7 +542,7 @@ def run_mapping_step4(client, df, model_name, threshold: float = 0.60, progress_
         input_texts.append(f"Carrier shipment event: {normalized_text}")
         raw_input_texts_for_ce.append(normalized_text)
 
-    q_vecs, _embed_usage_queries = embed_texts(client, input_texts)
+    q_vecs, _embed_usage_queries = _embed_unique_queries(client, input_texts)
     total_embed_input += _embed_usage_queries["input_tokens"]
 
     # 3. Vectorized cosine similarity (all queries vs all codes at once)
@@ -516,6 +554,10 @@ def run_mapping_step4(client, df, model_name, threshold: float = 0.60, progress_
     knn_matches_list = [""] * len(q_vecs)
     top_candidates_list = []
 
+    knn_voting_k = cfg.get("knn_voting_k", 5)
+    knn_consensus_threshold = cfg.get("knn_consensus_threshold", 0.60)
+    history_rankings = _rank_history_rows(q_vecs, hist_vecs, max(20, knn_voting_k), knn_threshold)
+
     # Phase 1: k-NN check + collect CE pairs for non-kNN rows
     non_knn_rows = []  # (row_index_in_df, i_in_q_vecs)
     all_ce_pairs = []  # all cross-encoder pairs across all non-kNN rows
@@ -523,17 +565,15 @@ def run_mapping_step4(client, df, model_name, threshold: float = 0.60, progress_
     top_k_indices_per_row = []  # top_k indices for each non-kNN row
 
     total_items = len(q_vecs)
-    for i, v in enumerate(q_vecs):
+    for i in range(total_items):
         if progress_callback:
             prog = 0.1 + (0.3 * (i / total_items))
             progress_callback(prog, f"Pre-filtering row {i+1}/{total_items}")
 
         # --- A. k-NN Check (History) with top-5 weighted voting ---
         knn_match_found = False
-        if df_hist is not None and hist_vecs is not None:
-            knn_voting_k = cfg.get("knn_voting_k", 5)
-            knn_consensus_threshold = cfg.get("knn_consensus_threshold", 0.60)
-            hist_matches = get_similar_historical_entries(v, df_hist, hist_vecs, top_k=knn_voting_k)
+        if history_rankings is not None:
+            hist_matches = _historical_matches(df_hist, history_rankings[i], knn_voting_k)
             if hist_matches and hist_matches[0]['score'] >= knn_threshold:
                 # Weighted voting: sum similarity scores per code
                 votes = {}
@@ -721,8 +761,8 @@ def run_mapping_step4(client, df, model_name, threshold: float = 0.60, progress_
                 candidates = [{"code": c[0], "desc": c[1], "score": 0.0} for c in CODES]
 
             # Few-Shot Context
-            current_vec = q_vecs[pos_idx]
-            hist_examples = get_similar_historical_entries(current_vec, df_hist, hist_vecs, top_k=3)
+            neighbors = _historical_matches(df_hist, history_rankings[pos_idx], 20) if history_rankings is not None else []
+            hist_examples = neighbors[:3]
             
             hist_str = ""
             if hist_examples:
@@ -732,7 +772,7 @@ def run_mapping_step4(client, df, model_name, threshold: float = 0.60, progress_
             # Contrastive example: similar input mapped to a different code
             top_candidate_code = candidates[0]['code'] if candidates else None
             if top_candidate_code:
-                contrastive = find_contrastive_example(current_vec, df_hist, hist_vecs, top_candidate_code)
+                contrastive = next((neighbor for neighbor in neighbors if neighbor["mapped_code"] != top_candidate_code), None)
                 if contrastive:
                     hist_str += (
                         f"\n\nNote — similar input with different result:"
