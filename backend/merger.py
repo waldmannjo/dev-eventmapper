@@ -1,8 +1,9 @@
 # Schritt 3: Merge
 # Merge der extrahierten Daten.
 
+import json
+
 import pandas as pd
-import numpy as np
 from .extractor import preview_csv_string
 
 def merge_data_step3(extraction_result):
@@ -92,69 +93,172 @@ def merge_data_step3(extraction_result):
             
     return pd.DataFrame()
 
-def apply_ai_transformation(client, df: pd.DataFrame, instruction: str, model_name: str = "gpt-5.4-mini-2026-03-17") -> pd.DataFrame:
-    """
-    Passt den DataFrame basierend auf einer Nutzeranweisung per LLM an.
-    """
-    # Provide the AI with column and data type information
+class TransformationError(ValueError):
+    """A model plan could not be safely applied to the current data."""
+
+    def __init__(self, message, usage=None):
+        super().__init__(message)
+        self.usage = usage or {"input_tokens": 0, "output_tokens": 0, "model": None}
+
+
+def _usage(response, model_name):
+    usage = getattr(response, "usage", None)
+    return {
+        "input_tokens": getattr(usage, "input_tokens", 0),
+        "output_tokens": getattr(usage, "output_tokens", 0),
+        "model": model_name,
+    }
+
+
+def _require_column(df, column):
+    if not isinstance(column, str) or column not in df.columns:
+        raise TransformationError(f"The transformation refers to unknown column '{column}'.")
+
+
+def _text_values(series, default=None):
+    values = series.astype("string").fillna("")
+    if default is not None:
+        values = values.mask(values.str.strip().eq(""), default)
+    return values
+
+
+def _apply_operation(df, operation):
+    if not isinstance(operation, dict):
+        raise TransformationError("Each transformation operation must be a JSON object.")
+    op = operation.get("op")
+    if not isinstance(op, str):
+        raise TransformationError("The operation name must be a string.")
+
+    if op == "concat":
+        target = operation.get("target")
+        sources = operation.get("sources")
+        separator = operation.get("separator", "")
+        defaults = operation.get("defaults", {})
+        if not isinstance(target, str) or not isinstance(sources, list) or not sources:
+            raise TransformationError("A concat operation needs a target and a non-empty sources list.")
+        if not isinstance(separator, str) or not isinstance(defaults, dict):
+            raise TransformationError("Concat separator and defaults must be JSON strings and an object.")
+        if any(not isinstance(source, str) for source in sources):
+            raise TransformationError("Concat sources must be column names.")
+        if any(not isinstance(column, str) or not isinstance(value, str) for column, value in defaults.items()):
+            raise TransformationError("Concat defaults must map column names to strings.")
+        for source in sources:
+            _require_column(df, source)
+        unknown_defaults = set(defaults).difference(sources)
+        if unknown_defaults:
+            raise TransformationError(f"Concat default refers to non-source column '{sorted(unknown_defaults)[0]}'.")
+        combined = _text_values(df[sources[0]], defaults.get(sources[0]))
+        for source in sources[1:]:
+            combined = combined + separator + _text_values(df[source], defaults.get(source))
+        df[target] = combined
+    elif op == "copy":
+        source, target = operation.get("source"), operation.get("target")
+        _require_column(df, source)
+        if not isinstance(target, str):
+            raise TransformationError("A copy operation needs a string target column.")
+        df[target] = df[source].copy()
+    elif op == "rename":
+        source, target = operation.get("from"), operation.get("to")
+        _require_column(df, source)
+        if not isinstance(target, str):
+            raise TransformationError("A rename operation needs a string destination column.")
+        if target != source and target in df.columns:
+            raise TransformationError(f"Cannot rename '{source}' to existing column '{target}'.")
+        df.rename(columns={source: target}, inplace=True)
+    elif op in {"strip", "lower", "upper"}:
+        column = operation.get("column")
+        _require_column(df, column)
+        values = _text_values(df[column])
+        df[column] = getattr(values.str, op)()
+    elif op == "replace":
+        column, old, new = operation.get("column"), operation.get("old"), operation.get("new")
+        _require_column(df, column)
+        if not isinstance(old, str) or not isinstance(new, str):
+            raise TransformationError("A replace operation needs string old and new values.")
+        df[column] = _text_values(df[column]).str.replace(old, new, regex=False)
+    elif op == "filter":
+        column, operator = operation.get("column"), operation.get("operator")
+        _require_column(df, column)
+        values = _text_values(df[column])
+        if not isinstance(operator, str):
+            raise TransformationError("The filter operator must be a string.")
+        if operator == "is_empty":
+            keep = values.str.strip().eq("")
+        elif operator == "not_empty":
+            keep = values.str.strip().ne("")
+        else:
+            value = operation.get("value")
+            if not isinstance(value, str):
+                raise TransformationError("This filter operation needs a string value.")
+            checks = {
+                "equals": values.eq(value),
+                "not_equals": values.ne(value),
+                "contains": values.str.contains(value, regex=False),
+                "not_contains": ~values.str.contains(value, regex=False),
+            }
+            if operator not in checks:
+                raise TransformationError(f"Unsupported filter operator '{operator}'.")
+            keep = checks[operator]
+        return df.loc[keep].reset_index(drop=True)
+    else:
+        raise TransformationError(f"Unsupported transformation operation '{op}'.")
+    return df
+
+
+def _apply_transformation_plan(df, response_text):
+    try:
+        plan = json.loads(response_text)
+    except (TypeError, json.JSONDecodeError) as error:
+        raise TransformationError("The AI response is not valid JSON; no changes were applied.") from error
+    operations = plan.get("operations") if isinstance(plan, dict) else None
+    if not isinstance(operations, list) or not operations:
+        raise TransformationError("The AI response must contain a non-empty 'operations' list.")
+    transformed = df.copy(deep=True)
+    for operation in operations:
+        transformed = _apply_operation(transformed, operation)
+    return transformed
+
+
+def apply_ai_transformation(client, df: pd.DataFrame, instruction: str, model_name: str = "gpt-5.4-mini-2026-03-17") -> tuple[pd.DataFrame, dict]:
+    """Ask the model for a validated JSON transformation plan, never executable code."""
     col_info = df.dtypes.to_string()
     sample_data = df.head(3).to_string()
-
-    system_prompt = "You are a Python Pandas expert. Reply ONLY with executable Python code. No Markdown, no explanations."
-
+    system_prompt = (
+        "Translate the user's request into one JSON object only. Never return Python, "
+        "Markdown, prose, or operations outside the allowed schema."
+    )
     user_prompt = f"""
-    Given a Pandas DataFrame `df`.
+Given a Pandas DataFrame with these columns and types:
+{col_info}
 
-    Columns and types:
-    {col_info}
+Sample data:
+{sample_data}
 
-    Sample data:
-    {sample_data}
+User request: {instruction}
 
-    TASK:
-    Manipulate `df` based on this instruction: "{instruction}"
+Return exactly {{"operations": [...]}}. Allowed operations are:
+- concat: {{"op":"concat","target":"column","sources":["column"],"separator":"","defaults":{{"column":"fallback"}}}}
+- copy: {{"op":"copy","source":"column","target":"column"}}
+- rename: {{"op":"rename","from":"column","to":"column"}}
+- strip, lower, upper: {{"op":"strip","column":"column"}}
+- replace: {{"op":"replace","column":"column","old":"text","new":"text"}}
+- filter: {{"op":"filter","column":"column","operator":"equals|not_equals|contains|not_contains|is_empty|not_empty","value":"text"}}
 
-    RULES:
-    1. The code must operate directly on the variable `df`.
-    2. You may overwrite columns or add new ones.
-    3. Consider data types (convert to str if needed).
-    4. Return ONLY the Python code, no ``` blocks.
-    5. Assume `df` is already imported.
-
-    Example input: "Concatenate column 'A' and 'B'"
-    Example output: df['A'] = df['A'].astype(str) + df['B'].astype(str)
-    """
-
-    try:
-        response = client.responses.create(
-        model=model_name,  # z.B. "gpt-5.5-2026-04-23"
+Use only listed existing columns as sources. For "append reason code to status code; use 00 when empty",
+return a concat that targets Statuscode, uses ["Statuscode", "Reasoncode"], and defaults Reasoncode to "00".
+"""
+    response = client.responses.create(
+        model=model_name,
         input=[
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ],
-        # Optional bei GPT-5.*:
-        # reasoning={"effort": "none"},  # "none" | "low" | "medium" | "high"
-        )
-
-        # Text aus der Responses API extrahieren
-        code = (response.output_text or "").strip()
-        
-        # Remove Markdown code blocks in case the AI includes them anyway
-        code = code.replace("```python", "").replace("```", "").strip()
-        
-        # --- WARNING: EXEC IS POTENTIALLY DANGEROUS ---
-        # In einer lokalen App/Prototyp okay. In Produktion Sandbox verwenden!
-        local_vars = {"df": df.copy(), "pd": pd, "np": np}
-        exec(code, {}, local_vars)
-        
-        raw_usage = {
-            "input_tokens": response.usage.input_tokens,
-            "output_tokens": response.usage.output_tokens,
-            "model": model_name,
-        }
-        return local_vars["df"], raw_usage
-
-    except Exception as e:
-        print(f"Error during transformation: {e}")
-        raw_usage = {"input_tokens": 0, "output_tokens": 0, "model": model_name}
-        return df, raw_usage
+        text={"format": {"type": "json_object"}},
+    )
+    raw_usage = _usage(response, model_name)
+    try:
+        transformed = _apply_transformation_plan(df, (response.output_text or "").strip())
+    except TransformationError as error:
+        error.usage = raw_usage
+        raise
+    return transformed, raw_usage

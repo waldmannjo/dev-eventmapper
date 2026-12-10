@@ -1,0 +1,101 @@
+import json
+from types import SimpleNamespace
+
+import pandas as pd
+import pytest
+
+from backend.merger import TransformationError, apply_ai_transformation
+
+
+class _Client:
+    def __init__(self, output_text):
+        self.responses = SimpleNamespace(
+            create=lambda **_: SimpleNamespace(
+                output_text=output_text,
+                usage=SimpleNamespace(input_tokens=11, output_tokens=7),
+            )
+        )
+
+
+def test_ai_transform_appends_reason_with_default_without_executing_code():
+    df = pd.DataFrame({"Statuscode": ["01", "02"], "Reasoncode": ["A", ""]})
+    client = _Client(
+        '{"operations": [{"op": "concat", "target": "Statuscode", '
+        '"sources": ["Statuscode", "Reasoncode"], "separator": "", '
+        '"defaults": {"Reasoncode": "00"}}]}'
+    )
+
+    transformed, usage = apply_ai_transformation(client, df, "Append reason code")
+
+    assert transformed["Statuscode"].tolist() == ["01A", "0200"]
+    assert df["Statuscode"].tolist() == ["01", "02"]
+    assert usage == {"input_tokens": 11, "output_tokens": 7, "model": "gpt-5.4-mini-2026-03-17"}
+
+
+@pytest.mark.parametrize(
+    ("operation", "expected"),
+    [
+        ({"op": "copy", "source": "Source", "target": "Copy"}, [" a ", "b"]),
+        ({"op": "strip", "column": "Source"}, ["a", "b"]),
+        ({"op": "replace", "column": "Source", "old": "a", "new": "x"}, [" x ", "b"]),
+    ],
+)
+def test_ai_transform_applies_supported_column_operations(operation, expected):
+    df = pd.DataFrame({"Source": [" a ", "b"]})
+    client = _Client('{"operations": [' + json.dumps(operation) + ']}')
+
+    transformed, _ = apply_ai_transformation(client, df, "transform")
+
+    column = "Copy" if operation["op"] == "copy" else "Source"
+    assert transformed[column].tolist() == expected
+
+
+def test_ai_transform_rejects_unknown_column_atomically_with_usage():
+    df = pd.DataFrame({"Statuscode": ["01"]})
+    client = _Client('{"operations": [{"op": "rename", "from": "Missing", "to": "New"}]}')
+
+    with pytest.raises(TransformationError, match="unknown column 'Missing'") as error:
+        apply_ai_transformation(client, df, "rename")
+
+    assert df.columns.tolist() == ["Statuscode"]
+    assert error.value.usage["input_tokens"] == 11
+
+
+def test_ai_transform_rejects_unknown_operation_atomically():
+    df = pd.DataFrame({"Statuscode": ["01"]})
+    client = _Client('{"operations": [{"op": "unsupported"}]}')
+
+    with pytest.raises(TransformationError, match="Unsupported transformation operation"):
+        apply_ai_transformation(client, df, "change")
+
+    assert df["Statuscode"].tolist() == ["01"]
+
+
+def test_ai_transform_rejects_non_object_operation_atomically():
+    df = pd.DataFrame({"Statuscode": ["01"]})
+    client = _Client('{"operations": ["concat"]}')
+
+    with pytest.raises(TransformationError, match="must be a JSON object"):
+        apply_ai_transformation(client, df, "change")
+
+    assert df["Statuscode"].tolist() == ["01"]
+
+
+def test_concat_reads_the_original_target_when_it_is_a_later_source():
+    df = pd.DataFrame({"Statuscode": ["01"], "Reasoncode": ["A"]})
+    client = _Client('{"operations": [{"op": "concat", "target": "Statuscode", "sources": ["Reasoncode", "Statuscode"]}]}')
+    transformed, _ = apply_ai_transformation(client, df, "Prepend the reason code")
+    assert transformed["Statuscode"].tolist() == ["A01"]
+
+
+def test_filter_does_not_remove_other_rows_with_the_same_index_label():
+    df = pd.DataFrame({"Statuscode": ["01", "02"]}, index=[10, 10])
+    client = _Client('{"operations": [{"op": "filter", "column": "Statuscode", "operator": "equals", "value": "01"}]}')
+    transformed, _ = apply_ai_transformation(client, df, "Keep 01")
+    assert transformed["Statuscode"].tolist() == ["01"]
+
+
+def test_operation_name_must_be_text():
+    df = pd.DataFrame({"Statuscode": ["01"]})
+    with pytest.raises(TransformationError):
+        apply_ai_transformation(_Client('{"operations": [{"op": []}]}'), df, "Transform")
