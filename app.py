@@ -277,14 +277,15 @@ with st.sidebar:
     with st.sidebar:
         st.markdown("---")
         with st.expander("🛠️ Test: Direct Mapping"):
-            st.caption("Upload a CSV/Excel file to jump directly to Step 3 (Pre-Mapping).")
+            st.caption("Upload a CSV or Excel file to start at Step 3. Store Excel identifiers with leading zeroes as text.")
             debug_file = st.file_uploader("Load file", type=["csv", "xlsx"], key="debug_upl")
             if debug_file and st.button("🚀 Load directly"):
                 try:
-                    if debug_file.name.endswith(".csv"):
-                        df_d = pd.read_csv(debug_file, sep=None, engine="python")
-                    else:
-                        df_d = pd.read_excel(debug_file)
+                    file_type = "csv" if debug_file.name.lower().endswith(".csv") else "excel"
+                    df_d = logic.preview_csv_string(debug_file, file_type=file_type)
+                    if df_d.empty:
+                        raise ValueError("The uploaded table contains no rows.")
+                    df_d = logic.normalize_combined_codes(df_d, require_reason=False)
                     workflow.set_source(
                         st.session_state, "DEBUG", "direct",
                         ("direct", workflow.file_identity([debug_file])),
@@ -581,6 +582,8 @@ if st.session_state.current_step >= 1 and st.session_state.analysis_res:
                             st.error("Could not connect to OpenAI. Please check your network connection.")
                         except APIStatusError as e:
                             st.error(f"OpenAI API error {e.status_code}: {e.message}")
+                        except ValueError as e:
+                            st.error(f"Extraction returned invalid structured data: {e}")
 
 # =========================================================
 # STEP 2: EXTRACTION INTERMEDIATE RESULT
@@ -591,25 +594,39 @@ if st.session_state.current_step >= 2 and st.session_state.extraction_res:
 
     mode = st.session_state.extraction_res.get("mode", "unknown")
     st.info(f"Detected mode: **{mode}**")
+    step2_error = None
+    separate_strategy = "status_only"
 
     if mode == "separate":
         # Editors are bound to the extraction revision. This preserves edits on ordinary
         # reruns, while a fresh extraction cannot inherit tables from an older result.
         if not workflow.step2_edits_are_current(st.session_state):
-            df_s_raw = logic.preview_csv_string(st.session_state.extraction_res.get("status_csv"))
-            df_r_raw = logic.preview_csv_string(st.session_state.extraction_res.get("reasons_csv"))
+            try:
+                df_s_raw = logic.normalize_code_list(
+                    logic.preview_csv_string(st.session_state.extraction_res.get("status_csv")), "status",
+                )
+                df_r_raw = logic.normalize_code_list(
+                    logic.preview_csv_string(st.session_state.extraction_res.get("reasons_csv")), "reason",
+                )
+            except ValueError as e:
+                step2_error = str(e)
+                df_s_raw = pd.DataFrame(columns=["Code", "Description"])
+                df_r_raw = df_s_raw.copy()
             df_s_raw.insert(0, "_select", False)
             df_r_raw.insert(0, "_select", False)
-            workflow.record_step2_edits(st.session_state, df_s_raw, df_r_raw)
+            if step2_error is None:
+                workflow.record_step2_edits(st.session_state, df_s_raw, df_r_raw)
+        status_editor_data = st.session_state.df_status_edit if step2_error is None else df_s_raw
+        reason_editor_data = st.session_state.df_reasons_edit if step2_error is None else df_r_raw
 
         _step2_editor_revision = st.session_state.workflow_extraction_revision
 
         col_a, col_b = st.columns(2)
 
         with col_a:
-            st.caption(f"Status codes ({len(st.session_state.df_status_edit)} rows)")
+            st.caption(f"Status codes ({len(status_editor_data)} rows)")
             edited_status = st.data_editor(
-                st.session_state.df_status_edit,
+                status_editor_data,
                 key=f"status_editor_{_step2_editor_revision}",
                 use_container_width=True,
                 height=250,
@@ -639,9 +656,9 @@ if st.session_state.current_step >= 2 and st.session_state.extraction_res:
                     st.rerun()
 
         with col_b:
-            st.caption(f"Reason codes ({len(st.session_state.df_reasons_edit)} rows)")
+            st.caption(f"Reason codes ({len(reason_editor_data)} rows)")
             edited_reasons = st.data_editor(
-                st.session_state.df_reasons_edit,
+                reason_editor_data,
                 key=f"reasons_editor_{_step2_editor_revision}",
                 use_container_width=True,
                 height=250,
@@ -666,10 +683,32 @@ if st.session_state.current_step >= 2 and st.session_state.extraction_res:
                     remaining.reset_index(drop=True),
                 )
                 st.rerun()
+        if not edited_reasons.empty and st.session_state.current_step == 2 and step2_error is None:
+            separate_strategy = st.radio(
+                "How should the separate code lists be combined?",
+                options=["status_only", "cross_join"],
+                format_func=lambda value: "Status only" if value == "status_only" else "Pair every status with every reason",
+                help="Pair every status with every reason only when each combination is valid.",
+                key=f"separate_merge_strategy_{_step2_editor_revision}",
+            )
+            if separate_strategy == "cross_join":
+                pair_count = len(edited_status) * len(edited_reasons)
+                st.warning(f"This creates {pair_count:,} status and reason combinations.")
+            else:
+                st.caption("The reason list remains visible here and is omitted from the merged mapping.")
     else:
         st.caption("Combined list (preview)")
-        df_c = logic.preview_csv_string(st.session_state.extraction_res.get("combined_csv"))
-        st.dataframe(df_c, height=200)
+        try:
+            df_c = logic.preview_csv_string(st.session_state.extraction_res.get("combined_csv"))
+            if not df_c.empty:
+                df_c = logic.normalize_combined_codes(df_c)
+        except ValueError as e:
+            step2_error = str(e)
+        else:
+            st.dataframe(df_c, height=200)
+
+    if step2_error:
+        st.error(f"Extracted data needs correction before merging: {step2_error}")
 
     if st.session_state.current_step == 2:
         col_back, col_next = st.columns([1, 3])
@@ -679,7 +718,7 @@ if st.session_state.current_step >= 2 and st.session_state.extraction_res:
                 st.session_state.current_step = 1
                 st.rerun()
         with col_next:
-            if st.button("Continue to Step 3: Merge & Formatting"):
+            if st.button("Continue to Step 3: Merge & Formatting", disabled=bool(step2_error)):
                 with st.spinner("Merging data..."):
                     ext_res = dict(st.session_state.extraction_res)
                     if ext_res.get("mode") == "separate":
@@ -694,9 +733,16 @@ if st.session_state.current_step >= 2 and st.session_state.extraction_res:
                         )
                         ext_res["status_csv"] = status_clean.to_csv(index=False, sep=";")
                         ext_res["reasons_csv"] = reasons_clean.to_csv(index=False, sep=";")
-                    df_m = logic.merge_data_step3(ext_res)
-                    workflow.record_merged(st.session_state, df_m.copy())
-                    st.rerun()
+                        ext_res["separate_strategy"] = separate_strategy
+                    try:
+                        df_m = logic.merge_data_step3(ext_res)
+                        if df_m.empty:
+                            raise ValueError("No status rows were extracted from the selected sources.")
+                    except ValueError as e:
+                        st.error(f"Input validation failed: {e}")
+                    else:
+                        workflow.record_merged(st.session_state, df_m)
+                        st.rerun()
 
 # =========================================================
 # STEP 3: MERGE RESULT

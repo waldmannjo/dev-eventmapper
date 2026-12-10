@@ -1,97 +1,110 @@
 # Schritt 3: Merge
 # Merge der extrahierten Daten.
 
-import json
-
 import pandas as pd
+import re
+import json
 from .extractor import preview_csv_string
+
+
+def _header_key(value):
+    return re.sub(r"[^a-z0-9]", "", str(value).lower())
+
+
+_STATUS_HEADERS = {"statuscode", "status", "eventcode", "event", "scancode"}
+_REASON_HEADERS = {"reasoncode", "reason", "substatus", "additional", "qualifier"}
+_DESCRIPTION_HEADERS = {"description", "beschreibung", "eventdescription", "desc", "label", "text", "name", "meaning"}
+
+
+def _find_column(df, accepted, role, allow_generic_code=False):
+    matches = [column for column in df.columns if _header_key(column) in accepted]
+    if allow_generic_code:
+        matches += [column for column in df.columns if _header_key(column) == "code"]
+    if len(matches) > 1:
+        raise ValueError(f"ambiguous {role} columns: {matches}")
+    return matches[0] if matches else None
+
+
+def _validate_code_column(df, column, role):
+    if column is None:
+        raise ValueError(f"missing {role} code column")
+    if df[column].astype(str).str.strip().eq("").any():
+        raise ValueError(f"{role} code contains a blank value")
+
+
+def _description_column(df, excluded):
+    column = _find_column(df, _DESCRIPTION_HEADERS, "description")
+    if column:
+        return column
+    remaining = [column for column in df.columns if column not in excluded]
+    if len(remaining) == 1:
+        return remaining[0]
+    if len(remaining) > 1:
+        raise ValueError(f"ambiguous description columns: {remaining}")
+    return None
+
+
+def normalize_code_list(df, role):
+    """Normalize individual lists to a shared editor schema so rows can move intact."""
+    if df.empty:
+        return pd.DataFrame(columns=["Code", "Description"])
+    code = _find_column(df, _STATUS_HEADERS | _REASON_HEADERS, role, allow_generic_code=True)
+    if code is None and len(df.columns) == 1:
+        code = df.columns[0]
+    _validate_code_column(df, code, role)
+    description = _description_column(df, {code})
+    return pd.DataFrame({
+        "Code": df[code].astype(str),
+        "Description": df[description].astype(str) if description else "",
+    })
+
+
+def normalize_combined_codes(df, *, require_reason=True):
+    status = _find_column(df, _STATUS_HEADERS, "status")
+    reason = _find_column(df, _REASON_HEADERS, "reason")
+    if status is None or (require_reason and reason is None):
+        raise ValueError("combined input is ambiguous: verify the Statuscode and Reasoncode headers")
+    _validate_code_column(df, status, "status")
+    description = _description_column(df, {status, reason})
+    column_map = {status: "Statuscode"}
+    if reason is not None:
+        column_map[reason] = "Reasoncode"
+    if description is not None:
+        column_map[description] = "Description"
+    normalized = df.rename(columns=column_map).copy()
+    for field in ("Reasoncode", "Description"):
+        if field not in normalized:
+            normalized[field] = ""
+    standard = ["Statuscode", "Reasoncode", "Description"]
+    return normalized[standard + [column for column in normalized if column not in standard]]
+
 
 def merge_data_step3(extraction_result):
     mode = extraction_result.get("mode")
-    
-    # FALL A: Bereits kombinierte Liste (Combined Mode)
     if mode == "combined":
-        csv_data = extraction_result.get("combined_csv", "")
-        df = preview_csv_string(csv_data)
-        if not df.empty:
-            # Cleanup Spaltennamen
-            df.columns = [c.strip() for c in df.columns]
-            # Safety check: if "Description" column is missing, use the last column
-            if "Description" not in df.columns:
-                df["Description"] = df.iloc[:, -1]
-        return df
+        df = preview_csv_string(extraction_result.get("combined_csv", ""))
+        return normalize_combined_codes(df) if not df.empty else df
+    if mode != "separate":
+        raise ValueError("The extraction mode must be combined or separate.")
 
-    # FALL B: Getrennte Listen (Separate Mode)
-    else:
-        status_csv = extraction_result.get("status_csv", "")
-        reasons_csv = extraction_result.get("reasons_csv", "")
-        
-        df_status = preview_csv_string(status_csv)
-        df_reasons = preview_csv_string(reasons_csv)
-        
-        # --- SMART CHECK: Are there real reason codes? ---
-        has_real_reasons = False
+    statuses = normalize_code_list(preview_csv_string(extraction_result.get("status_csv")), "status")
+    statuses = statuses.rename(columns={"Code": "Statuscode"})
+    strategy = extraction_result.get("separate_strategy", "status_only")
+    if strategy == "status_only":
+        statuses["Reasoncode"] = ""
+        return statuses[["Statuscode", "Reasoncode", "Description"]]
+    if strategy != "cross_join":
+        raise ValueError(f"Unknown separate-list merge strategy: {strategy}")
 
-        if not df_reasons.empty:
-            # Check the first row for typical AI "empty" phrases
-            first_code = str(df_reasons.iloc[0, 0]).strip().lower()
+    reasons = normalize_code_list(preview_csv_string(extraction_result.get("reasons_csv")), "reason")
+    reasons = reasons.rename(columns={"Code": "Reasoncode"})
+    combined = statuses.merge(reasons, how="cross", suffixes=("_status", "_reason"))
+    status_text = combined["Description_status"].astype(str)
+    reason_text = combined["Description_reason"].astype(str)
+    separator = (status_text.ne("") & reason_text.ne("")).map({True: " - ", False: ""})
+    combined["Description"] = status_text + separator + reason_text
+    return combined[["Statuscode", "Reasoncode", "Description"]]
 
-            # If there is more than one column, also check the description
-            first_desc = ""
-            if df_reasons.shape[1] > 1:
-                first_desc = str(df_reasons.iloc[0, 1]).strip().lower()
-
-            invalid_keywords = ["nicht vorhanden", "keine", "none", "n/a", "not available", "no codes"]
-
-            # Only if NO invalid keyword is found, reasons are considered real
-            is_dummy_code = any(k == first_code for k in invalid_keywords)  # Exact match or very close
-            is_dummy_desc = any(k in first_desc for k in invalid_keywords)  # Substring match
-            
-            if not is_dummy_code and not is_dummy_desc:
-                has_real_reasons = True
-
-        # --- MERGE LOGIC ---
-        if has_real_reasons and not df_status.empty:
-            # Cross join (every status with every reason)
-            df_status['key'] = 1
-            df_reasons['key'] = 1
-            df_combined = pd.merge(df_status, df_reasons, on='key').drop("key", axis=1)
-
-            # Normalize columns (we expect 4 relevant columns after merge)
-            # Structure now: [StatusCol1, StatusCol2, ReasonCol1, ReasonCol2]
-            cols = df_combined.columns.tolist()
-
-            # Assumption: col 0=Status, col 1=StatusDesc, col 2=Reason, col 3=ReasonDesc
-            # Rename generically to avoid errors
-            if len(cols) >= 4:
-                df_combined.columns = ["Statuscode", "StatusDesc", "Reasoncode", "ReasonDesc"] + cols[4:]
-                
-                # Combine description: "StatusText - ReasonText"
-                df_combined["Description"] = df_combined["StatusDesc"].astype(str) + " - " + df_combined["ReasonDesc"].astype(str)
-
-                return df_combined[["Statuscode", "Reasoncode", "Description"]]
-            
-            # Fallback if column structure is unexpected
-            return df_combined
-
-        # --- FALLBACK: STATUS ONLY (when no real reasons are present) ---
-        elif not df_status.empty:
-            # We expect: col 0 = Code, col 1 = Description
-            # If only 1 column exists, duplicate it
-            if df_status.shape[1] == 1:
-                df_status.columns = ["Statuscode"]
-                df_status["Description"] = df_status["Statuscode"]
-            else:
-                # Take the first two columns
-                df_status = df_status.iloc[:, :2]
-                df_status.columns = ["Statuscode", "Description"]
-
-            # Explicitly leave Reasoncode empty (NOT "not available")
-            df_status["Reasoncode"] = ""
-
-            return df_status[["Statuscode", "Reasoncode", "Description"]]
-            
-    return pd.DataFrame()
 
 class TransformationError(ValueError):
     """A model plan could not be safely applied to the current data."""
