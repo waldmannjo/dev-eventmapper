@@ -206,6 +206,7 @@ MAPPER_CONFIG = {
     "embedding_weight": 0.7,
     "bm25_weight": 0.3,
     "ce_batch_pairs": 2048,
+    "cache_catalog_embeddings": True,
 }
 
 # Save-to-History is off until history ingestion has a review step: LLM self-reported
@@ -780,11 +781,10 @@ if st.session_state.current_step >= 3:
                 threshold = st.slider(
                     "LLM Threshold (Confidence Threshold)",
                     min_value=0.0, max_value=1.0, value=0.6, step=0.05,
-                    help="Rows below this threshold are reviewed by the LLM. Higher = more LLM calls (more expensive, more accurate)."
+                    help="Rows below this threshold are eligible for LLM fallback. Raising it can increase cost."
                 )
                 st.caption(
-                    "Rows where the model is uncertain (confidence < threshold) are reviewed by the LLM for safety. "
-                    "Higher value = more LLM calls (more expensive, but more accurate). Lower value = faster & cheaper, but more errors."
+                    "LLM fallback can suggest a different mapping for rows below this threshold. Review its suggestions before importing."
                 )
 
                 knn_threshold = st.slider(

@@ -330,3 +330,12 @@ def test_llm_fallback_keeps_rows_with_repeated_input_index_distinct():
               llm_create=create, index=[10, 10])
     assert df.index.tolist() == [10, 10]
     assert df["final_code"].tolist() == ["ARR", "IOD"]
+
+
+def test_llm_row_budget_exposes_deferred_rows_for_review():
+    create = AsyncMock(return_value=_llm_response({"code": LLM_CODE, "confidence": 0.9}))
+    df = _run(["clearwin row", "closecall row"], threshold=1.0, ce_logits={**CLEAR, **CLOSE},
+              llm_create=create, config={"max_llm_rows": 1})
+    assert create.await_count == 1
+    assert df["source"].tolist() == ["llm-deferred", "llm-batch"]
+    assert df["needs_review"].tolist() == [True, True]
