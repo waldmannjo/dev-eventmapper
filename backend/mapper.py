@@ -183,6 +183,15 @@ def _compute_history_cache_hash():
     key = f"{EMB_MODEL}:{EMB_DIMENSIONS}:{HIST_FORMAT_VERSION}:{stat.st_mtime}:{stat.st_size}"
     return hashlib.sha256(key.encode()).hexdigest()
 
+def embed_history_rows(client, rows):
+    """Use the production history prompt for an explicitly selected set of rows."""
+    texts = [
+        f"Carrier shipment event: Description: {normalize_input(str(desc))}"
+        for desc in rows["Description"]
+    ]
+    return embed_texts(client, texts, batch_size=500)
+
+
 @st.cache_resource
 def load_history_examples(_client):
     """Loads historical mappings and computes their embeddings once.
@@ -215,11 +224,7 @@ def load_history_examples(_client):
         if df_hist.empty:
             return None, None
 
-        hist_texts = [
-            f"Carrier shipment event: Description: {normalize_input(str(desc))}"
-            for desc in df_hist['Description']
-        ]
-        hist_vecs, _ = embed_texts(_client, hist_texts, batch_size=500)
+        hist_vecs, _ = embed_history_rows(_client, df_hist)
 
         # Save to disk cache
         try:
@@ -435,7 +440,7 @@ async def run_llm_batch_async(api_key, tasks_data, model_name, progress_callback
     }
     return results, aggregated_usage
 
-def run_mapping_step4(client, df, model_name, threshold: float = 0.60, progress_callback=None, config=None):
+def run_mapping_step4(client, df, model_name, threshold: float = 0.60, progress_callback=None, config=None, *, history=None):
     if df.empty: return df, {"step4_embed": {"input_tokens": 0, "output_tokens": 0, "model": EMB_MODEL}, "step4_llm": None}
 
     # Merge config with defaults
@@ -465,7 +470,7 @@ def run_mapping_step4(client, df, model_name, threshold: float = 0.60, progress_
 
     # Ressourcen laden
     ce_model = load_cross_encoder()
-    df_hist, hist_vecs = load_history_examples(client)
+    df_hist, hist_vecs = load_history_examples(client) if history is None else history
 
     # Find text column
     if "Description" not in df.columns:
