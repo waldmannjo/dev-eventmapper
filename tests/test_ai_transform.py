@@ -99,3 +99,22 @@ def test_operation_name_must_be_text():
     df = pd.DataFrame({"Statuscode": ["01"]})
     with pytest.raises(TransformationError):
         apply_ai_transformation(_Client('{"operations": [{"op": []}]}'), df, "Transform")
+
+
+def test_space_removal_prompt_examples_use_literal_replace_and_real_columns():
+    df = pd.DataFrame({"Statuscode": ["27 09", "007 01"], "Reasoncode": ["", "03"]})
+    remove_spaces = '{"operations":[{"op":"replace","column":"Statuscode","old":" ","new":""}]}'
+    placeholder_concat = '{"operations":[{"op":"concat","target":"Statuscode","sources":["Statuscode"],"defaults":{"column":"fallback"}}]}'
+
+    def fake_create(**kwargs):
+        prompt = kwargs["input"][1]["content"]
+        # Reproduce the reported placeholder response until the prompt gives
+        # the correct operation example and omits the placeholder default.
+        text = remove_spaces if remove_spaces in prompt and '"column":"fallback"' not in prompt else placeholder_concat
+        return SimpleNamespace(output_text=text, usage=SimpleNamespace(input_tokens=1, output_tokens=1))
+
+    client = SimpleNamespace(responses=SimpleNamespace(create=fake_create))
+    transformed, _ = apply_ai_transformation(client, df, "Remove spaces from the Statuscode column.")
+    assert transformed["Statuscode"].tolist() == ["2709", "00701"]
+    assert transformed["Reasoncode"].tolist() == ["", "03"]
+    assert df["Statuscode"].tolist() == ["27 09", "007 01"]

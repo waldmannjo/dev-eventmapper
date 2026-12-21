@@ -250,15 +250,22 @@ Sample data:
 User request: {instruction}
 
 Return exactly {{"operations": [...]}}. Allowed operations are:
-- concat: {{"op":"concat","target":"column","sources":["column"],"separator":"","defaults":{{"column":"fallback"}}}}
-- copy: {{"op":"copy","source":"column","target":"column"}}
-- rename: {{"op":"rename","from":"column","to":"column"}}
-- strip, lower, upper: {{"op":"strip","column":"column"}}
-- replace: {{"op":"replace","column":"column","old":"text","new":"text"}}
-- filter: {{"op":"filter","column":"column","operator":"equals|not_equals|contains|not_contains|is_empty|not_empty","value":"text"}}
+- concat joins existing columns in `sources` into `target`. `separator` is optional and defaults to an empty string.
+  Omit `defaults` unless the request supplies replacement values for blank cells. Each key in `defaults`
+  must be the exact name of a column in `sources`.
+- copy takes `source` and `target`. Rename takes `from` and `to`.
+- strip, lower, and upper take `column`. Strip removes whitespace only at the start and end.
+- replace takes `column`, `old`, and `new`. It replaces literal text, including spaces inside a value.
+- filter takes `column`, `operator`, and `value` when applicable. Operators: equals, not_equals,
+  contains, not_contains, is_empty, and not_empty.
 
-Use only listed existing columns as sources. For "append reason code to status code; use 00 when empty",
-return a concat that targets Statuscode, uses ["Statuscode", "Reasoncode"], and defaults Reasoncode to "00".
+Use the actual column names and select only operations required by the request.
+
+Example request: Remove spaces from the Statuscode column.
+{{"operations":[{{"op":"replace","column":"Statuscode","old":" ","new":""}}]}}
+
+Example request: Append Reasoncode to Statuscode and use 00 when Reasoncode is blank.
+{{"operations":[{{"op":"concat","target":"Statuscode","sources":["Statuscode","Reasoncode"],"defaults":{{"Reasoncode":"00"}}}}]}}
 """
     response = client.responses.create(
         model=model_name,
