@@ -29,6 +29,7 @@ from openai import OpenAI, AuthenticationError, RateLimitError, APIConnectionErr
 import backend as logic  # <-- Our new backend module
 from backend import workflow
 from backend.mapper import HISTORY_FILE, CACHE_EMBEDDINGS, CACHE_DF, CACHE_META
+from backend.loader import MAX_TEXT_CHARS
 
 VERSION = "1.1.0"
 
@@ -97,15 +98,19 @@ MODEL_CONFIG = {
     "gpt-5.4-nano-2026-03-17": {"desc": "Cheapest GPT-5.4-class model for simple, high-volume tasks", "cost": "Input: $0.2, Output: $1.25"},
     "gpt-5.4-mini-2026-03-17": {"desc": "Strongest mini model for coding, computer use, and subagents", "cost": "Input: $0.75, Output: $4.5"},
     "gpt-5.4-2026-03-05": {"desc": "Affordable model for coding and professional work", "cost": "Input: $2.5, Output: $15"},
-    "gpt-5.5-2026-04-23": {"desc": "Flagship model for coding and agentic tasks with configurable reasoning effort.", "cost": "Input: $5, Output: $30"}
+    "gpt-5.5-2026-04-23": {"desc": "Flagship model for coding and agentic tasks with configurable reasoning effort.", "cost": "Input: $5, Output: $30"},
+    "gpt-6-luna": {"desc": "Efficient model for focused extraction and mapping tasks", "cost": "Input: $0.10, Output: $0.50"},
+    "gpt-6.2-sol": {"desc": "General-purpose model for complex extraction and mapping", "cost": "Input: $2, Output: $10"},
 }
 
-# Pricing per 1M tokens (verified 2026-05-22 against developers.openai.com/api/docs/pricing/)
+# Standard uncached rates per 1M tokens. GPT-6 rates checked on 2026-12-21.
 PRICING = {
     "gpt-5.4-nano-2026-03-17": {"input": 0.20,  "output": 1.25},
     "gpt-5.4-mini-2026-03-17": {"input": 0.75,  "output": 4.50},
     "gpt-5.4-2026-03-05":      {"input": 2.50,  "output": 15.00},
     "gpt-5.5-2026-04-23":      {"input": 5.00,  "output": 30.00},
+    "gpt-6-luna":             {"input": 0.10,  "output": 0.50},
+    "gpt-6.2-sol":            {"input": 2.00,  "output": 10.00},
     "text-embedding-3-large":  {"input": 0.13,  "output": 0.00},
 }
 
@@ -352,18 +357,33 @@ with _tab_file:
     upload_sig = workflow.file_identity(uploaded_files)
     if uploaded_files and upload_sig != st.session_state.upload_sig:
         with st.spinner("Reading files..."):
-            text = logic.extract_text_from_files(uploaded_files)
-            workflow.set_source(st.session_state, text, "file", ("file", upload_sig))
+            try:
+                text = logic.extract_text_from_files(uploaded_files)
+            except ValueError as e:
+                workflow.clear_source(st.session_state)
+                st.session_state.upload_error = str(e)
+            else:
+                st.session_state.pop("upload_error", None)
+                workflow.set_source(st.session_state, text, "file", ("file", upload_sig))
+                st.success(f"Text extracted from {len(uploaded_files)} file(s) ({len(text)} characters).")
             st.session_state.upload_sig = upload_sig
-            st.success(f"Text extracted from {len(uploaded_files)} file(s) ({len(text)} characters).")
-    elif not uploaded_files and st.session_state.raw_text_source == "file":
-        workflow.clear_source(st.session_state)
+    elif not uploaded_files:
+        st.session_state.pop("upload_error", None)
         st.session_state.upload_sig = ()
-        st.rerun()
+        if st.session_state.raw_text_source == "file":
+            workflow.clear_source(st.session_state)
+            st.rerun()
+    if st.session_state.get("upload_error"):
+        st.error(st.session_state.upload_error)
 
 with _tab_url:
-    _url_input = st.text_input("JSON URL", placeholder="https://api.example.com/translations.json")
-    if st.button("Load URL"):
+    _url_enabled = bool(os.environ.get("EVENTMAPPER_JSON_URLS", "").split())
+    if _url_enabled:
+        st.caption("Use a configured HTTPS JSON endpoint.")
+    else:
+        st.info("URL ingestion requires a configured HTTPS endpoint. You can upload the JSON file instead.")
+    _url_input = st.text_input("Configured JSON URL", disabled=not _url_enabled)
+    if st.button("Load URL", disabled=not _url_enabled):
         if not _url_input.strip():
             st.error("Please enter a URL.")
         else:
@@ -374,11 +394,14 @@ with _tab_url:
                         st.session_state, text, "url",
                         ("url", _url_input.strip(), text),
                     )
+                    st.session_state.pop("upload_error", None)
                     st.success(f"JSON loaded ({len(text)} characters).")
                 except Exception as e:
                     st.error(f"Failed to load URL: {e}")
 
 if st.session_state.raw_text:
+    if len(st.session_state.raw_text) >= MAX_TEXT_CHARS:
+        st.warning(f"The source reached the {MAX_TEXT_CHARS:,}-character limit. Check coverage or split it into smaller runs.")
     if st.session_state.current_step == 0:
         model_step1 = st.selectbox(
             "Select model for structural analysis:",
@@ -411,7 +434,7 @@ if st.session_state.raw_text:
                         st.session_state.stat_candidates_df = _candidates_to_df(
                             [{"name": fallback_name, "description": "Automatically detected"}]
                         )
-                    st.session_state.costs["step1_analysis"] = _make_usage(**raw_usage)
+                    _add_step_cost(st.session_state.costs, "step1_analysis", raw_usage)
                     st.rerun()
                 except AuthenticationError:
                     st.error("Invalid OpenAI API key. Please check your key and try again.")
@@ -425,6 +448,8 @@ if st.session_state.raw_text:
                     st.error("Could not connect to OpenAI. Please check your network connection.")
                 except APIStatusError as e:
                     st.error(f"OpenAI API error {e.status_code}: {e.message}")
+                except ValueError as e:
+                    st.error(f"Structural analysis returned invalid data: {e}")
 
 # =========================================================
 # STEP 1: ANALYSIS RESULT
@@ -568,7 +593,7 @@ if st.session_state.current_step >= 1 and st.session_state.analysis_res:
                                 model_name=model_step2
                             )
                             workflow.record_extraction(st.session_state, ext_res)
-                            st.session_state.costs["step2_extraction"] = _make_usage(**raw_usage)
+                            _add_step_cost(st.session_state.costs, "step2_extraction", raw_usage)
                             st.rerun()
                         except AuthenticationError:
                             st.error("Invalid OpenAI API key. Please check your key and try again.")
@@ -761,7 +786,12 @@ if st.session_state.current_step >= 3:
 
         # --- B. AI TRANSFORMATION ---
         with st.expander("🛠️ Transform Data (AI Assistant)", expanded=False):
-            st.info("Describe the change, then review the safe transformation preview before applying it.")
+            merged = st.session_state.df_merged
+            preview_space_removal = st.button(
+                "Preview removing spaces from status codes",
+                disabled="Statuscode" not in merged,
+                help="Removes spaces anywhere in the status code. No AI call is needed.",
+            )
 
             # Example suggestions for the user
             example_prompt = "Append reason code to status code. If reason is empty, use '00', otherwise use reason."
@@ -775,25 +805,31 @@ if st.session_state.current_step >= 3:
                 key="model_step3_trans"
             )
 
-            if st.button("✨ Preview transformation"):
-                if user_instruction.strip():
-                    st.session_state.pop("df_merged_transform_preview", None)
-                    st.session_state.pop("df_merged_transform_preview_source", None)
+            preview_with_ai = st.button("✨ Preview transformation", disabled=not user_instruction.strip())
+            if preview_space_removal or preview_with_ai:
+                st.session_state.pop("df_merged_transform_preview", None)
+                st.session_state.pop("df_merged_transform_preview_source", None)
+                new_df = None
+                if preview_space_removal:
+                    status_codes = merged["Statuscode"].astype("string")
+                    cleaned_codes = status_codes.str.replace(" ", "", regex=False)
+                    if cleaned_codes.equals(status_codes):
+                        st.info("The status codes contain no spaces to remove.")
+                    else:
+                        new_df = merged.assign(Statuscode=cleaned_codes)
+                else:
                     with st.spinner("AI is preparing a safe transformation preview..."):
                         try:
                             new_df, raw_usage = logic.apply_ai_transformation(
                                 client,
-                                st.session_state.df_merged,
+                                merged,
                                 user_instruction,
                                 model_name=model_step3_trans
                             )
                             _add_step_cost(st.session_state.costs, "step3_transform", raw_usage)
-                            if new_df.equals(st.session_state.df_merged):
+                            if new_df.equals(merged):
                                 st.warning("The preview contains no changes.")
-                            else:
-                                st.session_state.df_merged_transform_preview = new_df
-                                st.session_state.df_merged_transform_preview_source = st.session_state.workflow_merged_revision
-                                st.success("Preview ready. Review it below, then apply or discard it.")
+                                new_df = None
                         except logic.TransformationError as e:
                             _add_step_cost(st.session_state.costs, "step3_transform", e.usage)
                             st.error(f"Transformation was not applied: {e}")
@@ -809,6 +845,10 @@ if st.session_state.current_step >= 3:
                             st.error("Could not connect to OpenAI. Please check your network connection.")
                         except APIStatusError as e:
                             st.error(f"OpenAI API error {e.status_code}: {e.message}")
+
+                if new_df is not None:
+                    st.session_state.df_merged_transform_preview = new_df
+                    st.session_state.df_merged_transform_preview_source = st.session_state.workflow_merged_revision
 
             if "df_merged_transform_preview" in st.session_state:
                 st.caption(f"Transformation preview ({len(st.session_state.df_merged_transform_preview)} rows total)")
@@ -898,8 +938,7 @@ if st.session_state.current_step >= 3:
                         workflow.record_final(st.session_state, df_fin)
                         for key, raw in step4_usage.items():
                             if raw:
-                                # raw is already {"input_tokens", "output_tokens", "model"} — same signature as _make_usage expects
-                                st.session_state.costs[key] = _make_usage(**raw)
+                                _add_step_cost(st.session_state.costs, key, raw)
                         st.rerun()
                     except AuthenticationError:
                         st.error("Invalid OpenAI API key. Please check your key and try again.")

@@ -673,10 +673,12 @@ def run_mapping_step4(client, df, model_name, threshold: float = 0.60, progress_
 
     # Phase 2: Rerank whole rows in bounded batches so unrelated rows do not
     # change the decision path for an event.
-    if non_knn_rows and cfg["use_multilingual_ce"]:
+    ce_max_pairs = cfg.get("ce_max_pairs")
+    pair_count = len(top_k_indices_per_row[0]) if non_knn_rows else 0
+    ce_limit_reached = ce_max_pairs is not None and pair_count * len(non_knn_rows) > ce_max_pairs
+    if non_knn_rows and cfg["use_multilingual_ce"] and not ce_limit_reached:
         ce_model = load_cross_encoder()
         code_texts_for_ce = [f"{name}. {details}" for _, name, details in CODES]
-        pair_count = len(top_k_indices_per_row[0])
         rows_per_batch = max(1, cfg.get("ce_batch_pairs", 2048) // pair_count)
         for start in range(0, len(non_knn_rows), rows_per_batch):
             row_positions = non_knn_rows[start:start + rows_per_batch]
@@ -704,7 +706,8 @@ def run_mapping_step4(client, df, model_name, threshold: float = 0.60, progress_
 
     elif non_knn_rows:
         if progress_callback:
-            progress_callback(0.65, "Cross-Encoder disabled — using combined retrieval scores...")
+            reason = "configured pair limit reached" if ce_limit_reached else "disabled"
+            progress_callback(0.65, f"Cross-Encoder {reason}. Using combined retrieval scores...")
         for position, indices, scores in zip(non_knn_rows, top_k_indices_per_row, top_k_scores_per_row):
             runner_up = scores[1] if len(scores) > 1 else 0.0
             gap = max(scores[0] - runner_up, 0.0)

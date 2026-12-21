@@ -3,6 +3,7 @@ import sys, os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from unittest.mock import MagicMock
+import pytest
 from backend.analyzer import analyze_structure_step1
 
 
@@ -58,3 +59,27 @@ def test_returns_parsed_json_and_usage():
     assert usage["input_tokens"] == 10
     assert usage["output_tokens"] == 5
     assert usage["model"] == "gpt-5.4-mini-2026-03-17"
+
+
+@pytest.mark.parametrize("body", ["[]", "{}", '{"status_candidates": [123], "reason_candidates": []}'])
+def test_analysis_rejects_malformed_candidates(body):
+    with pytest.raises(ValueError, match="candidate"):
+        analyze_structure_step1(_make_client(body), "doc text")
+
+
+def test_invalid_analysis_stays_on_source_selection_entry(real_streamlit, monkeypatch):
+    from backend import analyze_structure_step1 as analyzer
+    import backend
+
+    def invalid_analysis(*args, **kwargs):
+        return analyzer(_make_client("[]"), "doc text")
+
+    monkeypatch.setattr(backend, "analyze_structure_step1", invalid_analysis)
+    app = real_streamlit.from_file("app.py", default_timeout=60)
+    app.session_state["raw_text"] = "doc text"
+    app.run()
+    app.sidebar.text_input[0].input("sk-dummy").run()
+    next(button for button in app.button if button.label.startswith("Continue to Step 1")).click().run()
+    assert not app.exception
+    assert app.session_state["current_step"] == 0
+    assert any("Structural analysis returned invalid data" in error.value for error in app.error)

@@ -6,22 +6,23 @@ import requests
 import pandas as pd
 from defusedxml.minidom import parseString as _xml_parse  # hardened: forbids entity expansion / external entities
 
-_MAX_TEXT_CHARS = 100_000
+MAX_TEXT_CHARS = 100_000
 _MAX_JSON_BYTES = 2_000_000
 
 def _extract_one(uploaded_file) -> str:
     """Reads raw text from a single file (no length cap applied)."""
     filename = uploaded_file.name
+    extension = filename.rsplit(".", 1)[-1].lower()
     text = ""
 
     try:
-        if filename.endswith('.pdf'):
+        if extension == "pdf":
             from pypdf import PdfReader
             reader = PdfReader(uploaded_file)
             for page in reader.pages:
-                text += page.extract_text() + "\n"
+                text += (page.extract_text() or "") + "\n"
                 
-        elif filename.endswith('.xlsx'):
+        elif extension == "xlsx":
             # sheet_name=None reads ALL sheets into a dictionary
             # Key = sheet name, Value = DataFrame
             dfs = pd.read_excel(uploaded_file, sheet_name=None)
@@ -31,30 +32,34 @@ def _extract_one(uploaded_file) -> str:
                 text += f"\n--- WORKSHEET: {sheet_name} ---\n"
                 text += df.to_string() + "\n"
                 
-        elif filename.endswith(('.csv', '.txt')):
+        elif extension in {"csv", "txt"}:
             stringio = io.StringIO(uploaded_file.getvalue().decode("utf-8"))
             text = stringio.read()
 
-        elif filename.endswith('.json'):
+        elif extension == "json":
             raw = uploaded_file.getvalue().decode("utf-8")
             data = json.loads(raw)
             text = json.dumps(data, indent=2, ensure_ascii=False)
 
-        elif filename.endswith('.xml'):
+        elif extension == "xml":
             raw = uploaded_file.getvalue()
             dom = _xml_parse(raw)
             lines = dom.toprettyxml(indent="  ").splitlines()
             text = "\n".join(l for l in lines if not l.strip().startswith("<?xml version"))
 
-    except Exception as e:
-        return f"Error reading file: {e}"
+        else:
+            raise ValueError("Unsupported file format.")
+    except Exception as exc:
+        raise ValueError(f"Could not read {filename}: {exc}") from exc
 
+    if not text.strip():
+        raise ValueError(f"No readable text in {filename}.")
     return text
 
 
 def extract_text_from_file(uploaded_file):
     """Reads text from PDF, XLSX, CSV, TXT, JSON, XML. For Excel, reads ALL sheets."""
-    return _extract_one(uploaded_file)[:_MAX_TEXT_CHARS]
+    return _extract_one(uploaded_file)[:MAX_TEXT_CHARS]
 
 
 def extract_text_from_files(uploaded_files) -> str:
@@ -63,7 +68,7 @@ def extract_text_from_files(uploaded_files) -> str:
     Each file's text is prefixed with a '--- FILE: <name> ---' marker so the
     LLM can tell them apart. A single file is returned without a marker, i.e.
     identical to extract_text_from_file. The combined text is capped at
-    _MAX_TEXT_CHARS total (not per file).
+    MAX_TEXT_CHARS total (not per file).
     """
     if not uploaded_files:
         return ""
@@ -72,12 +77,12 @@ def extract_text_from_files(uploaded_files) -> str:
 
     parts, total = [], 0
     for f in uploaded_files:
-        if total >= _MAX_TEXT_CHARS:
+        if total >= MAX_TEXT_CHARS:
             break  # budget already met; don't parse the remaining files
         part = f"--- FILE: {f.name} ---\n{_extract_one(f)}"
         total += len(part) + (2 if parts else 0)  # "\n\n" joins all but the first part
         parts.append(part)
-    return "\n\n".join(parts)[:_MAX_TEXT_CHARS]
+    return "\n\n".join(parts)[:MAX_TEXT_CHARS]
 
 
 def fetch_text_from_url(url: str) -> str:
@@ -110,4 +115,4 @@ def fetch_text_from_url(url: str) -> str:
             body.extend(chunk)
 
     data = json.loads(body)
-    return json.dumps(data, indent=2, ensure_ascii=False)[:_MAX_TEXT_CHARS]
+    return json.dumps(data, indent=2, ensure_ascii=False)[:MAX_TEXT_CHARS]

@@ -12,6 +12,23 @@ from backend.synonyms import (
     REASON_SYNONYMS_COLUMNS
 )
 
+def _validated_candidates(result):
+    if not isinstance(result, dict):
+        raise ValueError("The model returned an invalid source candidate response.")
+    groups = ("status_candidates", "reason_candidates")
+    if not any(group in result for group in groups) and not isinstance(result.get("Statuscode"), dict):
+        raise ValueError("The model response is missing source candidates.")
+    for group in groups:
+        candidates = result.get(group, [])
+        if not isinstance(candidates, list) or any(
+            not isinstance(candidate, dict) or not isinstance(candidate.get("name"), str)
+            or not candidate["name"].strip()
+            for candidate in candidates
+        ):
+            raise ValueError(f"The model returned malformed {group.replace('_', ' ')}.")
+    return result
+
+
 def analyze_structure_step1(client, text: str, model_name: str = "gpt-5.4-mini-2026-03-17", extra_instructions: str = ""):
     system_prompt = "You are a data analysis expert. Reply exclusively with valid JSON."
 
@@ -105,4 +122,4 @@ def analyze_structure_step1(client, text: str, model_name: str = "gpt-5.4-mini-2
         "output_tokens": response.usage.output_tokens,
         "model": model_name,
     }
-    return json.loads(response.output_text), raw_usage
+    return _validated_candidates(json.loads(response.output_text)), raw_usage
