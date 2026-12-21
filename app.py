@@ -205,7 +205,7 @@ MAPPER_CONFIG = {
     "top_k_prefilter": 10,
     "embedding_weight": 0.7,
     "bm25_weight": 0.3,
-    "ce_max_pairs": 10000,
+    "ce_batch_pairs": 2048,
 }
 
 # Save-to-History is off until history ingestion has a review step: LLM self-reported
