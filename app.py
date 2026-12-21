@@ -27,6 +27,7 @@ import streamlit as st
 import pandas as pd
 from openai import OpenAI, AuthenticationError, RateLimitError, APIConnectionError, APIStatusError
 import backend as logic  # <-- Our new backend module
+from backend import workflow
 from backend.mapper import HISTORY_FILE, CACHE_EMBEDDINGS, CACHE_DF, CACHE_META
 
 VERSION = "1.1.0"
@@ -275,9 +276,11 @@ with st.sidebar:
                         df_d = pd.read_csv(debug_file, sep=None, engine="python")
                     else:
                         df_d = pd.read_excel(debug_file)
-                    st.session_state.df_merged = df_d.copy()
-                    st.session_state.current_step = 3
-                    if not st.session_state.raw_text: st.session_state.raw_text = "DEBUG"
+                    workflow.set_source(
+                        st.session_state, "DEBUG", "direct",
+                        ("direct", workflow.file_identity([debug_file])),
+                    )
+                    workflow.record_merged(st.session_state, df_d.copy())
                     st.rerun()
                 except Exception as e:
                     st.error(f"Error: {e}")
@@ -314,6 +317,9 @@ if "show_save_confirm" not in st.session_state: st.session_state.show_save_confi
 if "df_status_edit" not in st.session_state: st.session_state.df_status_edit = pd.DataFrame()
 if "df_reasons_edit" not in st.session_state: st.session_state.df_reasons_edit = pd.DataFrame()
 if "costs" not in st.session_state: st.session_state.costs = {}
+workflow.initialize(st.session_state)
+if st.session_state.current_step == 4 and not workflow.final_is_current(st.session_state):
+    st.session_state.current_step = 0 if st.session_state.df_merged.empty else 3
 
 # =========================================================
 # CARRIER DOCUMENTATION UPLOAD
@@ -331,20 +337,17 @@ _tab_file, _tab_url = st.tabs(["📄 Upload File", "🔗 Enter URL"])
 
 with _tab_file:
     uploaded_files = st.file_uploader("Upload file", type=["pdf", "xlsx", "csv", "txt", "json", "xml"], accept_multiple_files=True, key=f"file_uploader_{st.session_state.upload_key}")
-    # Re-extract whenever the selection changes (add/remove/replace), not just when raw_text is empty,
-    # so a second file is never silently ignored. Gated to Step 0 so changes can't wipe later-step progress.
-    upload_sig = tuple((f.name, f.size) for f in uploaded_files)
-    if uploaded_files and st.session_state.current_step == 0 and upload_sig != st.session_state.upload_sig:
+    # Content hashes catch replacements that retain a filename and size.  Source changes always
+    # invalidate derived work, even if the user is currently viewing a later step.
+    upload_sig = workflow.file_identity(uploaded_files)
+    if uploaded_files and upload_sig != st.session_state.upload_sig:
         with st.spinner("Reading files..."):
             text = logic.extract_text_from_files(uploaded_files)
-            st.session_state.raw_text = text
-            st.session_state.raw_text_source = "file"
+            workflow.set_source(st.session_state, text, "file", ("file", upload_sig))
             st.session_state.upload_sig = upload_sig
             st.success(f"Text extracted from {len(uploaded_files)} file(s) ({len(text)} characters).")
-            st.session_state.current_step = 0
-    elif not uploaded_files and st.session_state.current_step == 0 and st.session_state.raw_text_source == "file":
-        st.session_state.raw_text = ""
-        st.session_state.raw_text_source = ""
+    elif not uploaded_files and st.session_state.raw_text_source == "file":
+        workflow.clear_source(st.session_state)
         st.session_state.upload_sig = ()
         st.rerun()
 
@@ -357,10 +360,11 @@ with _tab_url:
             with st.spinner("Fetching JSON from URL..."):
                 try:
                     text = logic.fetch_text_from_url(_url_input.strip())
-                    st.session_state.raw_text = text
-                    st.session_state.raw_text_source = "url"
+                    workflow.set_source(
+                        st.session_state, text, "url",
+                        ("url", _url_input.strip(), text),
+                    )
                     st.success(f"JSON loaded ({len(text)} characters).")
-                    st.session_state.current_step = 0
                 except Exception as e:
                     st.error(f"Failed to load URL: {e}")
 
@@ -389,7 +393,7 @@ if st.session_state.raw_text:
                         model_name=model_step1,
                         extra_instructions=st.session_state.get("step1_extra_instructions", ""),
                     )
-                    st.session_state.analysis_res = res
+                    workflow.record_analysis(st.session_state, res)
                     st.session_state.stat_candidates_df = _candidates_to_df(res.get("status_candidates", []))
                     st.session_state.reas_candidates_df = _candidates_to_df(res.get("reason_candidates", []))
                     if st.session_state.stat_candidates_df.empty and "Statuscode" in res:
@@ -398,7 +402,6 @@ if st.session_state.raw_text:
                             [{"name": fallback_name, "description": "Automatically detected"}]
                         )
                     st.session_state.costs["step1_analysis"] = _make_usage(**raw_usage)
-                    st.session_state.current_step = 1
                     st.rerun()
                 except AuthenticationError:
                     st.error("Invalid OpenAI API key. Please check your key and try again.")
@@ -446,7 +449,7 @@ if st.session_state.current_step >= 1 and st.session_state.analysis_res:
                     "_select": st.column_config.CheckboxColumn("Move", default=False),
                     "_include": st.column_config.CheckboxColumn("Include", default=True),
                 },
-                key="stat_candidates_editor",
+                key=f"stat_candidates_editor_{st.session_state.workflow_analysis_revision}",
             )
             if st.button("Move to Reason \u2192", key="move_to_reason"):
                 sel = edited_stat["_select"].astype(bool)
@@ -491,7 +494,7 @@ if st.session_state.current_step >= 1 and st.session_state.analysis_res:
                     "_select": st.column_config.CheckboxColumn("Move", default=False),
                     "_include": st.column_config.CheckboxColumn("Include", default=True),
                 },
-                key="reas_candidates_editor",
+                key=f"reas_candidates_editor_{st.session_state.workflow_analysis_revision}",
             )
             if st.button("\u2190 Move to Status", key="move_to_status"):
                 sel = edited_reas["_select"].astype(bool)
@@ -536,6 +539,7 @@ if st.session_state.current_step >= 1 and st.session_state.analysis_res:
         col_back, col_next = st.columns([1, 3])
         with col_back:
             if st.button("🔙 Repeat Analysis"):
+                workflow.invalidate_from(st.session_state, 1)
                 st.session_state.current_step = 0
                 st.rerun()
         with col_next:
@@ -553,9 +557,8 @@ if st.session_state.current_step >= 1 and st.session_state.analysis_res:
                                 selected_reas,
                                 model_name=model_step2
                             )
-                            st.session_state.extraction_res = ext_res
+                            workflow.record_extraction(st.session_state, ext_res)
                             st.session_state.costs["step2_extraction"] = _make_usage(**raw_usage)
-                            st.session_state.current_step = 2
                             st.rerun()
                         except AuthenticationError:
                             st.error("Invalid OpenAI API key. Please check your key and try again.")
@@ -581,14 +584,16 @@ if st.session_state.current_step >= 2 and st.session_state.extraction_res:
     st.info(f"Detected mode: **{mode}**")
 
     if mode == "separate":
-        # Initialize editable working copies on first entry
-        if "_select" not in st.session_state.df_status_edit.columns:
+        # Editors are bound to the extraction revision. This preserves edits on ordinary
+        # reruns, while a fresh extraction cannot inherit tables from an older result.
+        if not workflow.step2_edits_are_current(st.session_state):
             df_s_raw = logic.preview_csv_string(st.session_state.extraction_res.get("status_csv"))
             df_r_raw = logic.preview_csv_string(st.session_state.extraction_res.get("reasons_csv"))
             df_s_raw.insert(0, "_select", False)
             df_r_raw.insert(0, "_select", False)
-            st.session_state.df_status_edit = df_s_raw
-            st.session_state.df_reasons_edit = df_r_raw
+            workflow.record_step2_edits(st.session_state, df_s_raw, df_r_raw)
+
+        _step2_editor_revision = st.session_state.workflow_extraction_revision
 
         col_a, col_b = st.columns(2)
 
@@ -596,14 +601,14 @@ if st.session_state.current_step >= 2 and st.session_state.extraction_res:
             st.caption(f"Status codes ({len(st.session_state.df_status_edit)} rows)")
             edited_status = st.data_editor(
                 st.session_state.df_status_edit,
-                key="status_editor",
+                key=f"status_editor_{_step2_editor_revision}",
                 use_container_width=True,
                 height=250,
                 column_config={
                     "_select": st.column_config.CheckboxColumn("Move", default=False)
                 },
             )
-            if st.button("Move to Reason \u2192"):
+            if st.button("Move to Reason \u2192", key=f"move_status_to_reason_{_step2_editor_revision}"):
                 sel = edited_status["_select"].astype(bool)
                 to_move = edited_status[sel].drop(columns=["_select"])
                 if to_move.empty:
@@ -617,9 +622,10 @@ if st.session_state.current_step >= 2 and st.session_state.extraction_res:
                     to_move_with_sel = to_move.copy()
                     to_move_with_sel.insert(0, "_select", False)
                     current_reasons = st.session_state.df_reasons_edit.copy()
-                    st.session_state.df_status_edit = remaining.reset_index(drop=True)
-                    st.session_state.df_reasons_edit = pd.concat(
-                        [current_reasons, to_move_with_sel], ignore_index=True
+                    workflow.record_step2_edits(
+                        st.session_state,
+                        remaining.reset_index(drop=True),
+                        pd.concat([current_reasons, to_move_with_sel], ignore_index=True),
                     )
                     st.rerun()
 
@@ -627,14 +633,14 @@ if st.session_state.current_step >= 2 and st.session_state.extraction_res:
             st.caption(f"Reason codes ({len(st.session_state.df_reasons_edit)} rows)")
             edited_reasons = st.data_editor(
                 st.session_state.df_reasons_edit,
-                key="reasons_editor",
+                key=f"reasons_editor_{_step2_editor_revision}",
                 use_container_width=True,
                 height=250,
                 column_config={
                     "_select": st.column_config.CheckboxColumn("Move", default=False)
                 },
             )
-            if st.button("\u2190 Move to Status"):
+            if st.button("\u2190 Move to Status", key=f"move_reason_to_status_{_step2_editor_revision}"):
                 sel = edited_reasons["_select"].astype(bool)
                 to_move = edited_reasons[sel].drop(columns=["_select"])
                 if to_move.empty:
@@ -645,9 +651,10 @@ if st.session_state.current_step >= 2 and st.session_state.extraction_res:
                 to_move_with_sel = to_move.copy()
                 to_move_with_sel.insert(0, "_select", False)
                 current_status = st.session_state.df_status_edit.copy()
-                st.session_state.df_reasons_edit = remaining.reset_index(drop=True)
-                st.session_state.df_status_edit = pd.concat(
-                    [current_status, to_move_with_sel], ignore_index=True
+                workflow.record_step2_edits(
+                    st.session_state,
+                    pd.concat([current_status, to_move_with_sel], ignore_index=True),
+                    remaining.reset_index(drop=True),
                 )
                 st.rerun()
     else:
@@ -659,8 +666,7 @@ if st.session_state.current_step >= 2 and st.session_state.extraction_res:
         col_back, col_next = st.columns([1, 3])
         with col_back:
             if st.button("🔙 Change Selection"):
-                st.session_state.df_status_edit = pd.DataFrame()
-                st.session_state.df_reasons_edit = pd.DataFrame()
+                workflow.invalidate_from(st.session_state, 2)
                 st.session_state.current_step = 1
                 st.rerun()
         with col_next:
@@ -668,17 +674,19 @@ if st.session_state.current_step >= 2 and st.session_state.extraction_res:
                 with st.spinner("Merging data..."):
                     ext_res = dict(st.session_state.extraction_res)
                     if ext_res.get("mode") == "separate":
-                        status_clean = st.session_state.df_status_edit.drop(
+                        # Use the data_editor return value: edits made immediately before
+                        # Continue must not be lost to the previous rerun's session value.
+                        workflow.record_step2_edits(st.session_state, edited_status, edited_reasons)
+                        status_clean = edited_status.drop(
                             columns=["_select"], errors="ignore"
                         )
-                        reasons_clean = st.session_state.df_reasons_edit.drop(
+                        reasons_clean = edited_reasons.drop(
                             columns=["_select"], errors="ignore"
                         )
                         ext_res["status_csv"] = status_clean.to_csv(index=False, sep=";")
                         ext_res["reasons_csv"] = reasons_clean.to_csv(index=False, sep=";")
                     df_m = logic.merge_data_step3(ext_res)
-                    st.session_state.df_merged = df_m.copy()
-                    st.session_state.current_step = 3
+                    workflow.record_merged(st.session_state, df_m.copy())
                     st.rerun()
 
 # =========================================================
@@ -715,9 +723,6 @@ if st.session_state.current_step >= 3:
             if st.button("✨ Execute"):
                 if user_instruction:
                     with st.spinner("AI generating and applying Pandas code..."):
-                        # Save old state (light undo function)
-                        st.session_state.df_merged_backup = st.session_state.df_merged.copy()
-
                         try:
                             # Apply transformation
                             new_df, raw_usage = logic.apply_ai_transformation(
@@ -732,7 +737,7 @@ if st.session_state.current_step >= 3:
                             if new_df.equals(st.session_state.df_merged):
                                 st.warning("The AI made no changes (code may be faulty or condition not met).")
                             else:
-                                st.session_state.df_merged = new_df
+                                workflow.record_transformed(st.session_state, new_df)
                                 st.success("Transformation applied!")
                                 st.rerun()
                         except AuthenticationError:
@@ -749,8 +754,7 @@ if st.session_state.current_step >= 3:
                             st.error(f"OpenAI API error {e.status_code}: {e.message}")
 
             if st.button("↩️ Undo Last Change"):
-                if "df_merged_backup" in st.session_state:
-                    st.session_state.df_merged = st.session_state.df_merged_backup
+                if workflow.undo_transform(st.session_state):
                     st.success("Undone.")
                     st.rerun()
 
@@ -816,12 +820,11 @@ if st.session_state.current_step >= 3:
                             progress_callback=update_progress,
                             config={**MAPPER_CONFIG, "knn_threshold": knn_threshold}
                         )
-                        st.session_state.df_final = df_fin
+                        workflow.record_final(st.session_state, df_fin)
                         for key, raw in step4_usage.items():
                             if raw:
                                 # raw is already {"input_tokens", "output_tokens", "model"} — same signature as _make_usage expects
                                 st.session_state.costs[key] = _make_usage(**raw)
-                        st.session_state.current_step = 4
                         st.rerun()
                     except AuthenticationError:
                         st.error("Invalid OpenAI API key. Please check your key and try again.")
@@ -839,7 +842,7 @@ if st.session_state.current_step >= 3:
 # =========================================================
 # STEP 4: FINAL RESULT
 # =========================================================
-if st.session_state.current_step >= 4:
+if st.session_state.current_step >= 4 and workflow.final_is_current(st.session_state):
     st.divider()
     st.header("✅ Step 4: Final Mapping")
 
