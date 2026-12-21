@@ -109,16 +109,18 @@ MODEL_CONFIG = {
     "gpt-5.4-2026-03-05": {"desc": "Affordable model for coding and professional work", "cost": "Input: $2.5, Output: $15"},
     "gpt-5.5-2026-04-23": {"desc": "Flagship model for coding and agentic tasks with configurable reasoning effort.", "cost": "Input: $5, Output: $30"},
     "gpt-6-luna": {"desc": "Efficient model for focused extraction and mapping tasks", "cost": "Input: $0.10, Output: $0.50"},
+    "gpt-6.1-terra": {"desc": "Mid-priced model for extraction and mapping", "cost": "Input: $1, Output: $5"},
     "gpt-6.2-sol": {"desc": "General-purpose model for complex extraction and mapping", "cost": "Input: $2, Output: $10"},
 }
 
-# Standard uncached rates per 1M tokens. GPT-6 rates checked on 2026-12-21.
+# Standard short-context uncached rates per 1M tokens. GPT-6 rates checked on 2026-12-21.
 PRICING = {
     "gpt-5.4-nano-2026-03-17": {"input": 0.20,  "output": 1.25},
     "gpt-5.4-mini-2026-03-17": {"input": 0.75,  "output": 4.50},
     "gpt-5.4-2026-03-05":      {"input": 2.50,  "output": 15.00},
     "gpt-5.5-2026-04-23":      {"input": 5.00,  "output": 30.00},
     "gpt-6-luna":             {"input": 0.10,  "output": 0.50},
+    "gpt-6.1-terra":          {"input": 1.00,  "output": 5.00},
     "gpt-6.2-sol":            {"input": 2.00,  "output": 10.00},
     "text-embedding-3-large":  {"input": 0.13,  "output": 0.00},
 }

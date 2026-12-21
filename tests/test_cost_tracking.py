@@ -199,10 +199,18 @@ def test_run_mapping_step4_returns_tuple(mock_openai_client):
     assert "step4_llm" in step4_usage
 
 
-@pytest.mark.parametrize(("model", "rate"), [("gpt-6-luna", 0.60), ("gpt-6.2-sol", 12.00)])
-def test_comparison_models_are_selectable_with_listed_rates(model, rate):
+@pytest.mark.parametrize(
+    ("model", "input_rate", "output_rate"),
+    [
+        ("gpt-6-luna", 0.10, 0.50),
+        ("gpt-6.1-terra", 1.00, 5.00),
+        ("gpt-6.2-sol", 2.00, 10.00),
+    ],
+)
+def test_comparison_models_are_selectable_with_listed_rates(model, input_rate, output_rate):
     from app import MODEL_CONFIG, _make_usage
 
     assert next(iter(MODEL_CONFIG)) == "gpt-5.4-nano-2026-03-17"
     assert model in MODEL_CONFIG
-    assert _make_usage(1_000_000, 1_000_000, model)["cost_usd"] == pytest.approx(rate)
+    assert _make_usage(1_000_000, 0, model)["cost_usd"] == pytest.approx(input_rate)
+    assert _make_usage(0, 1_000_000, model)["cost_usd"] == pytest.approx(output_rate)
