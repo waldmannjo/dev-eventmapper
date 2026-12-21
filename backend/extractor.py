@@ -7,8 +7,8 @@
 
 import json
 import io
+import csv
 import pandas as pd
-from openai import OpenAI
 
 def extract_data_step2(client, text: str, status_scope: list, reason_scope: list, model_name: str = "gpt-5.4-mini-2026-03-17"):
     """
@@ -55,7 +55,11 @@ def extract_data_step2(client, text: str, status_scope: list, reason_scope: list
     # Formatting Rules
     - Separator: semicolon (;)
     - Include headers in the CSV strings.
-    - If column names are missing from the text, use generic names (Code;Description).
+    - Use these exact headers when known: Statuscode;Reasoncode;Description for combined data,
+      Statuscode;Description for status lists, and Reasoncode;Description for reason lists.
+    - Treat every code as text: preserve leading zeroes, letters, and intentionally blank reason
+      cells exactly as shown. Never convert a code to a number or replace a blank with "N/A".
+    - Each data row must have the same number of semicolon-separated cells as its header.
 
     Document:
     {text}
@@ -72,14 +76,42 @@ def extract_data_step2(client, text: str, status_scope: list, reason_scope: list
         "output_tokens": response.usage.output_tokens,
         "model": model_name,
     }
-    return json.loads(response.output_text), raw_usage
+    extraction = json.loads(response.output_text)
+    if not isinstance(extraction, dict) or extraction.get("mode") not in ("combined", "separate"):
+        raise ValueError("The model returned an invalid extraction mode.")
+    fields = ("combined_csv",) if extraction["mode"] == "combined" else ("status_csv", "reasons_csv")
+    if any(not isinstance(extraction.get(field, ""), str) for field in fields):
+        raise ValueError("The model returned a table in an unsupported format.")
+    if not extraction.get(fields[0], "").strip():
+        raise ValueError("The model returned no data for the selected status sources.")
+    return extraction, raw_usage
 
-def preview_csv_string(csv_str):
-    """Helper function: converts CSV string to DataFrame for preview."""
-    if not csv_str or len(csv_str) < 5:
+
+def preview_csv_string(data, file_type: str = "csv"):
+    """Parse tables without coercing identifiers or silently dropping malformed rows."""
+    if data is None or data == "":
         return pd.DataFrame()
     try:
-        return pd.read_csv(io.StringIO(csv_str), sep=None, engine='python', on_bad_lines='skip')
-    except (ValueError, pd.errors.ParserError, pd.errors.EmptyDataError) as e:
-        print(f"CSV Preview Error: {e}")
-        return pd.DataFrame()
+        if file_type == "excel":
+            return pd.read_excel(data, dtype=str, keep_default_na=False).fillna("")
+        if hasattr(data, "read"):
+            data = data.read()
+        if isinstance(data, bytes):
+            data = data.decode("utf-8-sig")
+        data = data.removeprefix("\ufeff")
+        if not data.strip():
+            return pd.DataFrame()
+        header = data.lstrip("\r\n").splitlines()[0]
+        try:
+            delimiter = csv.Sniffer().sniff(header, delimiters=";,|\t").delimiter
+        except csv.Error:
+            delimiter = max(";,|\t", key=header.count)
+        rows = [row for row in csv.reader(io.StringIO(data), delimiter=delimiter, strict=True) if row]
+        columns = [name.strip() for name in rows[0]]
+        if len(set(columns)) != len(columns):
+            raise ValueError("duplicate column names")
+        if any(len(row) != len(columns) for row in rows[1:]):
+            raise ValueError("rows do not have the same number of columns")
+        return pd.DataFrame(rows[1:], columns=columns)
+    except (UnicodeDecodeError, csv.Error, ValueError, pd.errors.ParserError, pd.errors.EmptyDataError) as exc:
+        raise ValueError(f"malformed CSV or spreadsheet input: {exc}") from exc

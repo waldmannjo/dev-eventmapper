@@ -32,7 +32,7 @@ def test_move_selected_rows_to_other_table():
     remaining = df_s[~df_s["_select"]].drop(columns=["_select"])
 
     assert len(remaining) == 1
-    assert remaining.iloc[0]["Statuscode"] == 20
+    assert remaining.iloc[0]["Statuscode"] == "20"
 
     to_move_with_sel = to_move.copy()
     to_move_with_sel.insert(0, "_select", False)
@@ -50,10 +50,10 @@ def test_serialize_back_to_csv():
     result_csv = clean.to_csv(index=False, sep=";")
 
     # Round-trip: re-parse and verify
-    df_back = pd.read_csv(io.StringIO(result_csv), sep=";")
+    df_back = preview_csv_string(result_csv)
     assert "_select" not in df_back.columns
     assert list(df_back.columns) == ["Statuscode", "Description"]
-    assert df_back.iloc[0]["Statuscode"] == 10
+    assert df_back.iloc[0]["Statuscode"] == "10"
 
 
 def test_move_all_status_rows_is_blocked_by_empty_check():
