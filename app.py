@@ -43,6 +43,7 @@ CHANGELOG = {
         "Changing source data or earlier selections clears outdated mapping results. Download Mapping still produces six semicolon-separated columns without a header row.",
         "Mapping reuses embeddings, batches history lookups, and includes more row context when asking the model for a decision. The sidebar totals estimated costs across mapping runs in the session.",
         "GPT-6 Luna and GPT-6.2 Sol are available as optional models.",
+        "GPT-6.1 Terra was added as an optional model on `main` after the `v2.0.0` tag. [PR #32](https://github.com/waldmannjo/dev-eventmapper/pull/32)",
     ],
     "1.1.0": [
         '"Download with explanation" in Step 4 — CSV with headers plus review flag, candidates, history matches and LLM reasoning per row; the plain download is unchanged',
