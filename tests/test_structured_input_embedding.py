@@ -21,9 +21,8 @@ def _capture_input_texts(df):
     Build input_texts exactly as run_mapping_step4 does and return them,
     without executing the rest of the pipeline.
 
-    We patch embed_texts to record its calls, then raise StopIteration after
-    the *second* call (code_texts call + input_texts call) to abort execution
-    cleanly before the expensive cross-encoder / LLM phases.
+    Fake the embeddings and reranker, and disable LLM fallback so this test
+    uses only local data.
     """
     import backend.mapper as mapper_module
     from codes import CODES
@@ -60,7 +59,7 @@ def _capture_input_texts(df):
          )), \
          patch.object(mapper_module, "build_bm25_index", return_value=mock_bm25):
         _result = mapper_module.run_mapping_step4(
-            mock_client, df.copy(), model_name="gpt-4o-mini", threshold=0.99
+            mock_client, df.copy(), model_name="gpt-4o-mini", threshold=0.0
         )
 
     assert captured_input_texts[0] is not None, "embed_texts was never called for input rows"

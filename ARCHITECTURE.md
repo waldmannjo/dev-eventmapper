@@ -38,7 +38,9 @@ The mapper uses a multi-stage approach:
 
 Key optimizations:
 - **Batch embedding** (500 texts/batch) to reduce API calls
-- **Vectorized cosine similarity**: Single matrix operation `cosine_similarity(q_vecs, code_vecs)` instead of per-row calls
+- **Vectorized cosine similarity**: Use one matrix operation for the catalog and bounded blocks for history. Reuse history rankings across retrieval and fallback.
+- **Embedding reuse**: Embed repeated query text once per run and reuse public catalog embeddings across Streamlit runs.
+- **Fallback request limit**: `max_llm_rows` in `MAPPER_CONFIG` is optional. When provided, the least confident rows receive fallback first, and remaining eligible rows are marked `llm-deferred` for review.
 - **Batched cross-encoder**: All CE pairs collected in phase 1, single `predict()` call in phase 2
 - **Disk-cached historical embeddings**: `.npy` + `.pkl` files in `examples/` with hash-based invalidation, avoiding re-embedding 11k+ texts on cold start
 - **Streamlit caching** (`@st.cache_resource`) as second-level in-memory cache on top of disk cache

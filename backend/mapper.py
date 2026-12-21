@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+from threading import Lock
 
 import numpy as np
 import pandas as pd
@@ -170,6 +171,24 @@ def embed_texts(client, texts, batch_size=500, dimensions=None):
     }
     return np.array(all_embeddings), raw_usage
 
+@st.cache_resource
+def _catalog_cache():
+    return {}, Lock()
+
+
+def _get_catalog_embeddings(client, texts, *, cache=False):
+    if not cache:
+        return embed_texts(client, texts)
+    store, lock = _catalog_cache()
+    key = (EMB_MODEL, EMB_DIMENSIONS, tuple(texts))
+    with lock:
+        if key in store:
+            return store[key], {"input_tokens": 0, "output_tokens": 0, "model": EMB_MODEL}
+        vectors, usage = embed_texts(client, texts)
+        store[key] = vectors
+        return vectors, usage
+
+
 def _embed_unique_queries(client, texts):
     unique = list(dict.fromkeys(texts))
     vectors, usage = embed_texts(client, unique)
@@ -204,7 +223,7 @@ def embed_history_rows(client, rows):
 
 
 @st.cache_resource
-def load_history_examples(_client):
+def load_history_examples(_client, _record_usage=None):
     """Loads historical mappings and computes their embeddings once.
     Uses a disk cache (.npy + .pkl) to avoid re-embedding 11k+ texts on cold start."""
     if not os.path.exists(HISTORY_FILE):
@@ -235,7 +254,9 @@ def load_history_examples(_client):
         if df_hist.empty:
             return None, None
 
-        hist_vecs, _ = embed_history_rows(_client, df_hist)
+        hist_vecs, usage = embed_history_rows(_client, df_hist)
+        if _record_usage is not None:
+            _record_usage(usage)
 
         # Save to disk cache
         try:
@@ -418,6 +439,7 @@ async def classify_single_row(async_client, row_text, candidates, hist_str, mode
         "confidence" is your own certainty that "code" is correct.
         """
         
+        raw_usage = {"input_tokens": 0, "output_tokens": 0, "model": model_name}
         try:
             resp = await async_client.responses.create(
                 model=model_name,
@@ -425,12 +447,10 @@ async def classify_single_row(async_client, row_text, candidates, hist_str, mode
                 input=user_prompt,
                 text={"format": {"type": "json_object"}}
             )
+            if resp.usage is not None:
+                raw_usage["input_tokens"] = resp.usage.input_tokens
+                raw_usage["output_tokens"] = resp.usage.output_tokens
             res = json.loads(resp.output_text)
-            raw_usage = {
-                "input_tokens": resp.usage.input_tokens,
-                "output_tokens": resp.usage.output_tokens,
-                "model": model_name,
-            }
             result = {
                 "code": res.get("code"),
                 "confidence": _parse_llm_confidence(res.get("confidence")),
@@ -439,7 +459,7 @@ async def classify_single_row(async_client, row_text, candidates, hist_str, mode
             return result, raw_usage
         except Exception as e:
             print(f"LLM Error: {e}")
-            return None, {"input_tokens": 0, "output_tokens": 0, "model": model_name}
+            return None, raw_usage
 
 async def run_llm_batch_async(api_key, tasks_data, model_name, progress_callback=None):
     """
@@ -514,6 +534,10 @@ def run_mapping_step4(client, df, model_name, threshold: float = 0.60, progress_
         default_config.update(config)
     cfg = default_config
 
+    max_llm_rows = cfg.get("max_llm_rows")
+    if max_llm_rows is not None and (type(max_llm_rows) is not int or max_llm_rows < 0):
+        raise ValueError("The LLM request limit must be a non-negative integer.")
+
     knn_threshold = cfg["knn_threshold"]
     top_k_prefilter = cfg["top_k_prefilter"]
     emb_weight = cfg["embedding_weight"]
@@ -524,7 +548,8 @@ def run_mapping_step4(client, df, model_name, threshold: float = 0.60, progress_
     if progress_callback: progress_callback(0.05, "Loading resources & embeddings...")
 
     # Ressourcen laden
-    df_hist, hist_vecs = load_history_examples(client) if history is None else history
+    history_usage = []
+    df_hist, hist_vecs = load_history_examples(client, history_usage.append) if history is None else history
     if df_hist is not None and hist_vecs is not None:
         supported = df_hist["AEB Event Code"].isin(_CODE_DEFINITIONS)
         if not supported.all():
@@ -537,8 +562,8 @@ def run_mapping_step4(client, df, model_name, threshold: float = 0.60, progress_
 
     # 1. Embed Standard Codes
     code_texts = [f"Definition eines internen Sendungsstatus: {c[1]}. Details: {c[2]}" for c in CODES]
-    code_vecs, _embed_usage_codes = embed_texts(client, code_texts)
-    total_embed_input = _embed_usage_codes["input_tokens"]
+    code_vecs, _embed_usage_codes = _get_catalog_embeddings(client, code_texts, cache=cfg.get("cache_catalog_embeddings", False))
+    total_embed_input = _embed_usage_codes["input_tokens"] + sum(u["input_tokens"] for u in history_usage)
 
     # 1.5. Build BM25 index
     if progress_callback: progress_callback(0.08, "Building BM25 index...")
@@ -698,7 +723,13 @@ def run_mapping_step4(client, df, model_name, threshold: float = 0.60, progress_
     
     # 4. LLM Fallback (Async Batch Processing)
     unsure_mask = (df["confidence"] < threshold) & (df["source"] != "history-knn")
-    unsure_indices = df[unsure_mask].index
+    unsure_indices = df.index[unsure_mask]
+    if max_llm_rows is not None and len(unsure_indices) > max_llm_rows:
+        prioritized = df.loc[unsure_indices, "confidence"].sort_values(kind="stable").index
+        deferred = prioritized[max_llm_rows:]
+        df.loc[deferred, "source"] = "llm-deferred"
+        df.loc[deferred, "reasoning"] = "Fallback was deferred by the run's request limit."
+        unsure_indices = prioritized[:max_llm_rows]
     total_unsure = len(unsure_indices)
 
     llm_usage = None
