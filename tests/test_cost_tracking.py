@@ -57,7 +57,7 @@ _st.text_input = _empty_str
 _st.selectbox = lambda *a, **kw: kw.get("index", None)
 _st.multiselect = lambda *a, **kw: []
 _st.slider = lambda *a, **kw: kw.get("value", 0)
-_st.file_uploader = lambda *a, **kw: None
+_st.file_uploader = lambda *a, **kw: [] if kw.get("accept_multiple_files") else None
 _st.download_button = _noop
 _st.progress = _noop
 _st.expander = _ctx
@@ -197,3 +197,12 @@ def test_run_mapping_step4_returns_tuple(mock_openai_client):
     assert "step4_embed" in step4_usage
     assert step4_usage["step4_embed"]["input_tokens"] > 0
     assert "step4_llm" in step4_usage
+
+
+@pytest.mark.parametrize(("model", "rate"), [("gpt-6-luna", 0.60), ("gpt-6.2-sol", 12.00)])
+def test_comparison_models_are_selectable_with_listed_rates(model, rate):
+    from app import MODEL_CONFIG, _make_usage
+
+    assert next(iter(MODEL_CONFIG)) == "gpt-5.4-nano-2026-03-17"
+    assert model in MODEL_CONFIG
+    assert _make_usage(1_000_000, 1_000_000, model)["cost_usd"] == pytest.approx(rate)

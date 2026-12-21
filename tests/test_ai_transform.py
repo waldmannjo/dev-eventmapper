@@ -118,3 +118,45 @@ def test_space_removal_prompt_examples_use_literal_replace_and_real_columns():
     assert transformed["Statuscode"].tolist() == ["2709", "00701"]
     assert transformed["Reasoncode"].tolist() == ["", "03"]
     assert df["Statuscode"].tolist() == ["27 09", "007 01"]
+
+
+def test_step3_previews_and_applies_literal_space_removal_without_ai(real_streamlit, monkeypatch):
+    import backend
+    from backend import workflow
+
+    def reject_ai(*args, **kwargs):
+        pytest.fail("The direct cleanup must not call the AI assistant.")
+
+    monkeypatch.setattr(backend, "apply_ai_transformation", reject_ai)
+    merged = pd.DataFrame({
+        "Statuscode": ["27 01", "007 09", "", " 03  02 "],
+        "Reasoncode": ["", "03", "", " 04 "],
+        "Description": ["one", "two", "three", "four"],
+    })
+    state = {}
+    workflow.record_merged(state, merged)
+    workflow.record_final(state, merged.assign(final_code="ARR"))
+    app = real_streamlit.from_file("app.py", default_timeout=60)
+    for key, value in state.items():
+        app.session_state[key] = value
+    app.run()
+    app.sidebar.text_input[0].input("sk-dummy").run()
+
+    def click(label):
+        next(button for button in app.button if label in button.label).click().run()
+        assert not app.exception
+
+    click("Preview removing spaces from status codes")
+    preview = app.session_state["df_merged_transform_preview"]
+    assert preview["Statuscode"].tolist() == ["2701", "00709", "", "0302"]
+    pd.testing.assert_frame_equal(preview.drop(columns="Statuscode"), merged.drop(columns="Statuscode"))
+    pd.testing.assert_frame_equal(app.session_state["df_merged"], merged)
+    assert app.session_state["current_step"] == 4
+    assert not app.session_state["costs"]
+
+    click("Apply preview")
+    assert app.session_state["current_step"] == 3
+    assert app.session_state["df_merged"]["Statuscode"].tolist() == ["2701", "00709", "", "0302"]
+
+    click("Undo Last Change")
+    pd.testing.assert_frame_equal(app.session_state["df_merged"], merged)

@@ -98,15 +98,19 @@ MODEL_CONFIG = {
     "gpt-5.4-nano-2026-03-17": {"desc": "Cheapest GPT-5.4-class model for simple, high-volume tasks", "cost": "Input: $0.2, Output: $1.25"},
     "gpt-5.4-mini-2026-03-17": {"desc": "Strongest mini model for coding, computer use, and subagents", "cost": "Input: $0.75, Output: $4.5"},
     "gpt-5.4-2026-03-05": {"desc": "Affordable model for coding and professional work", "cost": "Input: $2.5, Output: $15"},
-    "gpt-5.5-2026-04-23": {"desc": "Flagship model for coding and agentic tasks with configurable reasoning effort.", "cost": "Input: $5, Output: $30"}
+    "gpt-5.5-2026-04-23": {"desc": "Flagship model for coding and agentic tasks with configurable reasoning effort.", "cost": "Input: $5, Output: $30"},
+    "gpt-6-luna": {"desc": "Efficient model for focused extraction and mapping tasks", "cost": "Input: $0.10, Output: $0.50"},
+    "gpt-6.2-sol": {"desc": "General-purpose model for complex extraction and mapping", "cost": "Input: $2, Output: $10"},
 }
 
-# Pricing per 1M tokens (verified 2026-05-22 against developers.openai.com/api/docs/pricing/)
+# Standard uncached rates per 1M tokens. GPT-6 rates checked on 2026-12-21.
 PRICING = {
     "gpt-5.4-nano-2026-03-17": {"input": 0.20,  "output": 1.25},
     "gpt-5.4-mini-2026-03-17": {"input": 0.75,  "output": 4.50},
     "gpt-5.4-2026-03-05":      {"input": 2.50,  "output": 15.00},
     "gpt-5.5-2026-04-23":      {"input": 5.00,  "output": 30.00},
+    "gpt-6-luna":             {"input": 0.10,  "output": 0.50},
+    "gpt-6.2-sol":            {"input": 2.00,  "output": 10.00},
     "text-embedding-3-large":  {"input": 0.13,  "output": 0.00},
 }
 
@@ -782,7 +786,12 @@ if st.session_state.current_step >= 3:
 
         # --- B. AI TRANSFORMATION ---
         with st.expander("🛠️ Transform Data (AI Assistant)", expanded=False):
-            st.info("Describe the change, then review the safe transformation preview before applying it.")
+            merged = st.session_state.df_merged
+            preview_space_removal = st.button(
+                "Preview removing spaces from status codes",
+                disabled="Statuscode" not in merged,
+                help="Removes spaces anywhere in the status code. No AI call is needed.",
+            )
 
             # Example suggestions for the user
             example_prompt = "Append reason code to status code. If reason is empty, use '00', otherwise use reason."
@@ -796,25 +805,31 @@ if st.session_state.current_step >= 3:
                 key="model_step3_trans"
             )
 
-            if st.button("✨ Preview transformation"):
-                if user_instruction.strip():
-                    st.session_state.pop("df_merged_transform_preview", None)
-                    st.session_state.pop("df_merged_transform_preview_source", None)
+            preview_with_ai = st.button("✨ Preview transformation", disabled=not user_instruction.strip())
+            if preview_space_removal or preview_with_ai:
+                st.session_state.pop("df_merged_transform_preview", None)
+                st.session_state.pop("df_merged_transform_preview_source", None)
+                new_df = None
+                if preview_space_removal:
+                    status_codes = merged["Statuscode"].astype("string")
+                    cleaned_codes = status_codes.str.replace(" ", "", regex=False)
+                    if cleaned_codes.equals(status_codes):
+                        st.info("The status codes contain no spaces to remove.")
+                    else:
+                        new_df = merged.assign(Statuscode=cleaned_codes)
+                else:
                     with st.spinner("AI is preparing a safe transformation preview..."):
                         try:
                             new_df, raw_usage = logic.apply_ai_transformation(
                                 client,
-                                st.session_state.df_merged,
+                                merged,
                                 user_instruction,
                                 model_name=model_step3_trans
                             )
                             _add_step_cost(st.session_state.costs, "step3_transform", raw_usage)
-                            if new_df.equals(st.session_state.df_merged):
+                            if new_df.equals(merged):
                                 st.warning("The preview contains no changes.")
-                            else:
-                                st.session_state.df_merged_transform_preview = new_df
-                                st.session_state.df_merged_transform_preview_source = st.session_state.workflow_merged_revision
-                                st.success("Preview ready. Review it below, then apply or discard it.")
+                                new_df = None
                         except logic.TransformationError as e:
                             _add_step_cost(st.session_state.costs, "step3_transform", e.usage)
                             st.error(f"Transformation was not applied: {e}")
@@ -830,6 +845,10 @@ if st.session_state.current_step >= 3:
                             st.error("Could not connect to OpenAI. Please check your network connection.")
                         except APIStatusError as e:
                             st.error(f"OpenAI API error {e.status_code}: {e.message}")
+
+                if new_df is not None:
+                    st.session_state.df_merged_transform_preview = new_df
+                    st.session_state.df_merged_transform_preview_source = st.session_state.workflow_merged_revision
 
             if "df_merged_transform_preview" in st.session_state:
                 st.caption(f"Transformation preview ({len(st.session_state.df_merged_transform_preview)} rows total)")
