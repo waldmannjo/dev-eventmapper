@@ -31,10 +31,19 @@ from backend import workflow
 from backend.mapper import HISTORY_FILE, CACHE_EMBEDDINGS, CACHE_DF, CACHE_META
 from backend.loader import MAX_TEXT_CHARS
 
-VERSION = "1.1.0"
+VERSION = "2.0.0"
 
 # Newest first. The top key must equal VERSION (tests/test_release.py).
 CHANGELOG = {
+    "2.0.0": [
+        "When status and reason codes come from separate lists, Step 3 defaults to Status only. Choose Pair every status with every reason when every combination is valid.",
+        "JSON URL import requires exact, trusted HTTPS URLs in the space-separated `EVENTMAPPER_JSON_URLS` setting. Upload a JSON file if a URL is unavailable. Deployments with a custom certificate authority can set `EVENTMAPPER_URL_CA_BUNDLE`.",
+        "In Step 3, preview and undo AI-assisted transformations. Use Preview removing spaces from status codes to turn 27 01 into 2701 without an AI call.",
+        "Leading zeros and blank reason codes are preserved on import. Store codes with leading zeros as text in Excel.",
+        "Changing source data or earlier selections clears outdated mapping results. Download Mapping still produces six semicolon-separated columns without a header row.",
+        "Mapping reuses embeddings, batches history lookups, and includes more row context when asking the model for a decision. The sidebar totals estimated costs across mapping runs in the session.",
+        "GPT-6 Luna and GPT-6.2 Sol are available as optional models.",
+    ],
     "1.1.0": [
         '"Download with explanation" in Step 4 — CSV with headers plus review flag, candidates, history matches and LLM reasoning per row; the plain download is unchanged',
         "Step 4 table shows why each code was chosen: needs_review, candidates, knn_matches and reasoning columns",
