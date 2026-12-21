@@ -39,6 +39,7 @@ Step 4 (mapping) is the core logic. See [ARCHITECTURE.md](ARCHITECTURE.md) for d
 - **Releases:** run `python scripts/release.py` (dry run) → `--apply`; it derives the bump from Conventional Commits since the last `vX.Y.Z` tag and writes `VERSION` + a draft `CHANGELOG` entry (module level in `app.py`, drives the "What's new?" popover). Curate the draft, release via PR, then tag the merge on `main` (`git tag vX.Y.Z && git push origin vX.Y.Z`) — the tag is the baseline for the next bump — and run `python scripts/release.py --publish` to create the GitHub release (notes = top `CHANGELOG` entry; needs `gh` auth and the pushed tag).
   - Bump rule: breaking (`type!:` or `BREAKING CHANGE:` footer, e.g. CSV/output format change, removed feature) → major; `feat` → minor; `fix`/`harden`/`ui`/`refactor`/`perf` → patch; `docs`/`test`/`chore`/`ci` → no release. Mark breaking commits explicitly — the script can't infer it.
   - Type commits by effect on the app, not on the repo: dev tooling/scripts → `chore:` (no release), even on a `feat/` branch.
+- **PyTorch is CPU-only:** `requirements.txt` (also Streamlit Cloud's install list) pulls `torch` from the PyTorch CPU index (`--extra-index-url …/whl/cpu`, resolves to `+cpu`); keep that line. To upgrade the venv: `venv/bin/pip install 'torch==X+cpu' --index-url https://download.pytorch.org/whl/cpu`. Tests fake the models, so after a torch/sentence-transformers bump also run one real Step-4 mapping in the app.
 - **All user-facing text is English**, including `progress_callback` messages in `backend/mapper.py`.
 - **Step-4 exports:** the plain CSV (`_plain_mapping_csv`, headerless, `;`) feeds a downstream import, so never change its columns; new `df_final` columns go into `EXPLANATION_COLUMNS`. "Download with explanation" must stay a `;` CSV (not .xlsx), with formula defusing (`_defuse_formula`).
 
@@ -53,7 +54,7 @@ Step 4 (mapping) is the core logic. See [ARCHITECTURE.md](ARCHITECTURE.md) for d
 
 - Main branch: `main`. Create feature branches for all changes.
 - Never push directly to main.
-- Merge PRs with `gh pr merge <N> --merge` (merge commits, no squash), then `git branch -d <branch> && git push origin --delete <branch>`.
+- Merge PRs with `gh pr merge <N> --merge` (merge commits, no squash), then `git switch main && git pull --ff-only && git branch -d <branch>`. GitHub deletes the remote branch on merge (`deleteBranchOnMerge`), so a `git push origin --delete` afterwards fails.
 - Untracked drafts in `docs/` (decks, `*.html`, `*.pptx`) are not part of feature work — stage files explicitly, never `git add -A`.
 
 ## Deep Dive References
