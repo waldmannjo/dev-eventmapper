@@ -1,10 +1,13 @@
 import io
 import json
+import os
+from urllib.parse import urlsplit
 import requests
 import pandas as pd
 from defusedxml.minidom import parseString as _xml_parse  # hardened: forbids entity expansion / external entities
 
 _MAX_TEXT_CHARS = 100_000
+_MAX_JSON_BYTES = 2_000_000
 
 def _extract_one(uploaded_file) -> str:
     """Reads raw text from a single file (no length cap applied)."""
@@ -78,8 +81,33 @@ def extract_text_from_files(uploaded_files) -> str:
 
 
 def fetch_text_from_url(url: str) -> str:
-    """Fetches JSON from a public URL and returns pretty-printed text (max 100k chars)."""
-    resp = requests.get(url, verify=False, timeout=30)
-    resp.raise_for_status()
-    data = resp.json()
+    """Fetch JSON from a deployment-configured HTTPS endpoint."""
+    allowed_urls = os.environ.get("EVENTMAPPER_JSON_URLS", "").split()
+    if url not in allowed_urls:
+        raise ValueError("Choose a configured JSON URL or upload the JSON file instead.")
+
+    parts = urlsplit(url)
+    if (
+        parts.scheme != "https"
+        or not parts.hostname
+        or parts.username is not None
+        or parts.password is not None
+        or parts.fragment
+        or "\\" in url
+        or any(ord(char) < 33 or ord(char) == 127 for char in url)
+    ):
+        raise ValueError("Configure a direct HTTPS URL without credentials or a fragment.")
+
+    ca_bundle = os.environ.get("EVENTMAPPER_URL_CA_BUNDLE") or True
+    with requests.get(url, verify=ca_bundle, timeout=(5, 15), allow_redirects=False, stream=True) as response:
+        if 300 <= response.status_code < 400:
+            raise ValueError("The JSON endpoint returned a redirect. Configure the destination URL directly.")
+        response.raise_for_status()
+        body = bytearray()
+        for chunk in response.iter_content(chunk_size=65_536):
+            if len(body) + len(chunk) > _MAX_JSON_BYTES:
+                raise ValueError("The JSON response is too large. Upload a smaller file instead.")
+            body.extend(chunk)
+
+    data = json.loads(body)
     return json.dumps(data, indent=2, ensure_ascii=False)[:_MAX_TEXT_CHARS]
