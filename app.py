@@ -160,10 +160,17 @@ PLAIN_EXPORT_COLUMNS = ["Event code", "Reason code", "AEB event code", "Event de
 
 
 def _final_display_frame(df_final):
-    """Step-4 table for display and the explanation export: import columns first, extras kept."""
+    """Step-4 table for display and the explanation export: import columns first, extras kept.
+
+    An extra input column that already carries a display name (e.g. a re-uploaded explanation
+    file's "AEB event code") is suffixed so it cannot be taken for the mapped column."""
     preferred = list(_DISPLAY_RENAME)
-    ordered = [c for c in preferred if c in df_final.columns] + [c for c in df_final.columns if c not in preferred]
-    return df_final[ordered].rename(columns=_DISPLAY_RENAME)
+    extras = [c for c in df_final.columns if c not in preferred]
+    taken = set(_DISPLAY_RENAME.values())
+    rename = dict(_DISPLAY_RENAME)
+    rename.update({c: f"{c} (input)" for c in extras if c in taken})
+    ordered = [c for c in preferred if c in df_final.columns] + extras
+    return df_final[ordered].rename(columns=rename)
 
 
 def _mapping_report_warnings(report) -> list[str]:
@@ -190,6 +197,9 @@ def _plain_mapping_csv(df_display) -> bytes:
     missing = [c for c in PLAIN_EXPORT_COLUMNS if c not in df_display.columns]
     if missing:
         raise ValueError(f"The mapping cannot be exported for import: missing column(s) {', '.join(missing)}.")
+    duplicated = [c for c in PLAIN_EXPORT_COLUMNS if list(df_display.columns).count(c) > 1]
+    if duplicated:
+        raise ValueError(f"The mapping cannot be exported for import: duplicate column(s) {', '.join(duplicated)}.")
     plain = df_display[PLAIN_EXPORT_COLUMNS]
     return plain.to_csv(index=False, header=False, sep=";").encode("utf-8")
 

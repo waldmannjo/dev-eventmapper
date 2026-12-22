@@ -85,3 +85,30 @@ def test_extra_column_from_combined_extraction_stays_out_of_the_import_file():
     fields = _plain(df_final).rstrip("\n").split(";")
     assert len(fields) == 6
     assert fields[:2] == ["01", "A"] and fields[3] == "Zugestellt" and fields[5] == "emb+ce"
+
+
+def test_input_column_named_like_an_export_column_does_not_duplicate_it():
+    # e.g. a previous "Download with explanation" re-uploaded through Direct Mapping
+    df = _df_final(**{"AEB event code": "ARR", "Event code": "99"})
+
+    assert _plain(df) == "01;A;IOD;Zugestellt;0.9;emb+ce\n"
+    assert "AEB event code (input)" in _final_display_frame(df).columns
+
+
+def test_reuploaded_explanation_file_maps_to_six_columns():
+    merged = merge_data_step3({
+        "mode": "combined",
+        "combined_csv": "Event code;Reason code;AEB event code;Event description;confidence;source\n"
+                        "01;A;ARR;Zugestellt;0.5;emb+ce",
+    })
+    df = merged.assign(final_code="IOD", confidence=0.9, source="llm-batch")
+
+    assert _plain(df) == "01;A;IOD;Zugestellt;0.9;llm-batch\n"
+
+
+def test_plain_csv_refuses_duplicated_import_columns():
+    display = _final_display_frame(_df_final())
+    display.insert(1, "Event code", ["99"], allow_duplicates=True)
+
+    with pytest.raises(ValueError, match="duplicate column"):
+        _plain_mapping_csv(display)
