@@ -10,6 +10,12 @@ Reproducible measurements: `scripts/offline_eval.py knn` (k-NN leave-one-out per
 
 ## Status 2026-12-22
 
+**Resume here (end of session 2026-12-22):**
+- Branch `feat/q1-symmetric-knn` (from `main` @ d461b2c = v2.1.1), **not pushed**. It holds only docs commits that record the Q1 probe and the decisions below; no Q1 code exists yet.
+- First task: decide the `source` value for exact matches (see Open), then implement Q1 steps 1–2 test-first, then run acceptance step 3 in the app.
+- Comparison data for acceptance: `final_mapping_explained.csv` in the repo root (the 74-row LLM run of 2026-12-22, explanation export). It is untracked and not gitignored: don't commit it, don't delete it. The source document is `input_examples/TOF.pdf` (gitignored, local only).
+- OpenAI key: the shell's `OPENAI_API_KEY` is rejected (401 invalid key); the key in the project's gitignored `.env` works.
+
 **Done: Tier 0 integrity fixes I1–I7**, merged in PR #37 (merge commit 5398cc8, live on Streamlit Cloud):
 - I1: plain CSV fixed to `PLAIN_EXPORT_COLUMNS`. Input columns named like an export column get an "(input)" suffix. Step 4 warns which extra columns are not in the import file. Owner decision: warn, keep it a `fix` (nobody relies on a 7th column).
 - I2: post-transform validation. I3: failed history load no longer cached. I4: LLM failures reported, fatal-error circuit breaker, 90 s timeout. I5: only 5-of-5 k-NN votes skip review. I6: TLS workaround in `backend/netcompat.py`. I7: content-keyed history cache.
@@ -46,6 +52,7 @@ Reproducible measurements: `scripts/offline_eval.py knn` (k-NN leave-one-out per
 4. Recalibrating `knn_threshold` (and the consensus rule) is a follow-up gated on Q0.
 
 **Open:**
+- **`source` value for exact matches (blocks Q1 step 1):** a new value such as `history-exact` reaches the headless import file (`source` is one of its six columns; §6 decision 2) — check with the import owner. Reusing `history-knn` keeps the import data unchanged but hides which path decided the row unless the explanation export marks it another way.
 - Does the downstream import accept duplicate (event code, reason code) pairs?
 - I8 (dependency pinning + CI) as its own PR.
 - §6 decisions 1–3, 5, 6.
