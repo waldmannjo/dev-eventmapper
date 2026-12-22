@@ -12,20 +12,7 @@ from threading import Lock
 import numpy as np
 import pandas as pd
 from openai import AsyncOpenAI, AuthenticationError, NotFoundError, PermissionDeniedError, RateLimitError
-# Fix for corporate proxy SSL issues when downloading models
-os.environ["HF_HUB_DISABLE_SSL_VERIFY"] = "1"
-os.environ["REQUESTS_CA_BUNDLE"] = ""
-os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
-
-# Patch huggingface_hub session to disable SSL verification
-import huggingface_hub.utils._http as _hf_http
-_original_get_session = _hf_http.get_session
-def _patched_get_session():
-    session = _original_get_session()
-    session.verify = False
-    return session
-_hf_http.get_session = _patched_get_session
-
+# TLS verification for model downloads is handled by backend/netcompat.py.
 from sklearn.metrics.pairwise import cosine_similarity
 from sklearn.preprocessing import normalize
 from sentence_transformers import CrossEncoder

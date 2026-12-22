@@ -6,22 +6,9 @@ import pandas as pd
 import numpy as np
 from unittest.mock import Mock
 
-# SSL workaround for corporate proxies (mirrors app.py startup)
-os.environ["HF_HUB_DISABLE_SSL_VERIFY"] = "1"
-os.environ["CURL_CA_BUNDLE"] = ""
-os.environ["REQUESTS_CA_BUNDLE"] = ""
-import requests
-from urllib3.exceptions import InsecureRequestWarning
-requests.packages.urllib3.disable_warnings(InsecureRequestWarning)
-import ssl
-ssl._create_default_https_context = ssl._create_unverified_context
-try:
-    from huggingface_hub import configure_http_backend
-    _session = requests.Session()
-    _session.verify = False
-    configure_http_backend(backend_factory=lambda: _session)
-except ImportError:
-    pass  # configure_http_backend removed in huggingface_hub >= 1.x
+# Same corporate-proxy TLS workaround as the app (backend/netcompat.py)
+from backend.netcompat import apply_corporate_tls_workaround
+apply_corporate_tls_workaround()
 
 @pytest.fixture
 def sample_df():

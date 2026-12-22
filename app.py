@@ -2,26 +2,9 @@ import os
 import re
 from dotenv import load_dotenv
 load_dotenv()
-# GLOBAL FIX: Disable SSL Verify for Corporate Proxy / Self-Signed Certs
-os.environ["HF_HUB_DISABLE_SSL_VERIFY"] = "1"
-os.environ["CURL_CA_BUNDLE"] = ""
-os.environ["REQUESTS_CA_BUNDLE"] = ""
-os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
-os.environ["HF_HUB_DISABLE_IMPLICIT_TOKEN"] = "1"
-
-import ssl
-# Patch default SSL context to skip verification (corporate proxy)
-_original_create_default_context = ssl.create_default_context
-def _no_verify_ssl_context(*args, **kwargs):
-    ctx = _original_create_default_context(*args, **kwargs)
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
-    return ctx
-ssl.create_default_context = _no_verify_ssl_context
-
-import requests
-from requests.packages.urllib3.exceptions import InsecureRequestWarning
-requests.packages.urllib3.disable_warnings(InsecureRequestWarning)
+# Corporate proxy: TLS verification off before any HTTP client exists (backend/netcompat.py).
+from backend.netcompat import apply_corporate_tls_workaround
+apply_corporate_tls_workaround()
 
 import streamlit as st
 import pandas as pd
