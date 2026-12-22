@@ -15,16 +15,35 @@ Reproducible measurements: `scripts/offline_eval.py knn` (k-NN leave-one-out per
 - I2: post-transform validation. I3: failed history load no longer cached. I4: LLM failures reported, fatal-error circuit breaker, 90 s timeout. I5: only 5-of-5 k-NN votes skip review. I6: TLS workaround in `backend/netcompat.py`. I7: content-keyed history cache.
 - `scripts/offline_eval.py knn|keywords` reproduces the audit's k-NN and keyword measurements, including the residual rows (`knn`).
 
-**Not released yet:** `python scripts/release.py` should propose 2.1.1 (only fix/harden/chore commits).
+**Released as 2.1.1** (PR #39, tag `v2.1.1`, GitHub release published 2026-12-22).
 
 **Real Step-4 run on the branch (2026-12-22):** a trans-o-flex-style status list, 74 rows (SE codes 6–99; probably `input_examples/TOF.pdf`).
 - 74/74 rows went to the LLM (`llm-batch`), 0 `llm-failed`. The new client and failure reporting work against the real API. The history cache was rebuilt once.
-- **History k-NN decided 0 rows**, although 58/74 descriptions are verbatim in the history and 57 of them carry one unanimous code there. The LLM reproduced the history code in 57/57 (the 58th, "Selbstabholer", is a 1:1 INF/ARR tie). Cost: 74 LLM calls and 74 review flags instead of ~17. Probable cause: the query/history template mismatch (Q1); the history loaded, since the LLM cited exact historical examples.
+- **History k-NN decided 0 rows**, although 58/74 descriptions are verbatim in the history and 57 of them carry one unanimous code there. The LLM reproduced the history code in 57/57 (the 58th, "Selbstabholer", is a 1:1 INF/ARR tie). Cost: 74 LLM calls and 74 review flags instead of ~17. Cause: the query/history template mismatch (Q1), confirmed by the probe below; the history loaded, since the LLM cited exact historical examples.
 - Cross-encoder candidate scores were 0.00–0.06 on every row, so every row got the all-32-codes prompt (Q2/Q6 confirmed).
 - Duplicate keys: event codes 7 and 8 appear twice (PDF pages 3 and 6) and reach the import file (Q7 verification flags).
 - The 16 rows without a verbatim history match carry LLM confidence 0.88–0.99 and deserve a domain review, e.g. "Schadensmeldung wegen Beschädigung an Kunde" → WRN, "Ware vernichtet" → UTD (Q4).
 
-**Next: Q1** (symmetric k-NN embedding) on a new branch: embed a description-only query vector in the history template for the history lookup, keeping the structured vector for catalog similarity. Acceptance: re-run the same document and expect ~57 rows as unanimous `history-knn` without review, with unchanged codes. Optionally run a ≈$0.001 probe first that embeds both templates for those descriptions and compares cosines.
+**Q1 probe (2026-12-22, $0.0004, 2,942 embedding tokens).** The 74 rows of the run above (`final_mapping_explained.csv`), embedded in both templates against the cached history vectors; the production k-NN decision (top-1 ≥ 0.93, weighted 5-NN consensus ≥ 0.60) replayed offline. Top-1 cosine:
+
+| Query template | min / median / max | ≥ 0.93 |
+|---|---|---|
+| Production (`status code: … reason code: … description: …`) | 0.806 / 0.851 / 0.896 | 0 of 74 |
+| History (`Carrier shipment event: Description: …`) | 0.961 / 1.000 / 1.000 | 74 of 74 |
+
+- **The template mismatch fully explains "k-NN decided 0 rows" (Q1 confirmed).** The 57 verbatim descriptions score ≥ 0.999 in the history template.
+- **History-template k-NN alone misses the target:** it decides 49 of 74 rows, only 21 of them 5-of-5 (no review); 25 LLM calls remain. It decides only 40 of the 57 verbatim rows, because each verbatim description occurs just **1–2 times** in the history, so 3–4 of the 5 voting neighbours are other events and outvote an exact match (e.g. "Komplette Auslieferung" IOD: consensus 0.22).
+- **One wrong k-NN decision:** "Doppelerfassung" is WRN in the history (and from the LLM) but is outvoted to INF at consensus 0.78, which would be accepted.
+- **Exact lookup first fixes both:** look up the normalized description in the history; if it is there with one label, take that label; k-NN in the history template runs only on the rest. On this document: the exact lookup decides 57 rows (57/57 equal to history and LLM), k-NN decides 9 of the remaining 17 (9/9 equal to the LLM, 2 of them 5-of-5), **8 LLM calls instead of 74**, no code changes.
+- **Limits:** one document from a carrier already in the history (best case); an exact lookup does nothing for an unknown carrier, where k-NN in the history template and its voting dilution apply in full. The LLM's codes are not gold labels, so "equal to the LLM" is agreement, not accuracy.
+- **The probe does not calibrate `knn_threshold`; keep 0.93.** Verbatim rows sit at ≥ 0.999, so any cut below that treats them alike; the 16 non-verbatim rows (0.961–0.996) all clear 0.93, so on this document the threshold filters nothing and only the consensus vote decides. History-template scores run closer to 1.0 than production-template scores, so 0.93 is probably more permissive now; whether to move it, and where, needs near-miss wording with gold labels, scored in the production template (Q0).
+- The probe script was a session scratch file and is not in the repo.
+
+**Next: Q1** on branch `feat/q1-symmetric-knn`:
+1. Exact-lookup tier before k-NN: the normalized description (same `normalize_input` as the history texts) found in the history with a single label → that label, new source value (e.g. `history-exact`). Owner decision: skip review only when ≥ 2 history copies agree, or always (single copies are thin evidence). ⚠ A new `source` value reaches the import file (§6 decision 2).
+2. k-NN on a second, description-only query vector in the history template (no history cache rebuild); keep the structured vector for catalog similarity, BM25 and the cross-encoder. `knn_threshold` stays 0.93.
+3. Acceptance: re-run the same document → ~57 rows by exact lookup, ~9 by history-template k-NN, ~8 LLM calls; "Doppelerfassung" stays WRN; no code differs from the LLM run of 2026-12-22.
+4. Recalibrating `knn_threshold` (and the consensus rule) is a follow-up gated on Q0.
 
 **Open:**
 - Does the downstream import accept duplicate (event code, reason code) pairs?
