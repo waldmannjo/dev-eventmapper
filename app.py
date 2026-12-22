@@ -129,13 +129,17 @@ PRICING = {
 }
 
 
-def _make_usage(input_tokens: int, output_tokens: int, model: str) -> dict:
-    """Compute a UsageDict from raw token counts and model name."""
+def _make_usage(input_tokens: int, output_tokens: int, model: str, cached_input_tokens: int = 0) -> dict:
+    """Compute a UsageDict from raw token counts and model name.
+
+    `cached_input_tokens` (part of `input_tokens`) is carried for reporting; the cost
+    still charges every input token at the full rate until a cached rate is verified."""
     rates = PRICING.get(model, {"input": 0.0, "output": 0.0})
     cost = (input_tokens * rates["input"] + output_tokens * rates["output"]) / 1_000_000
     return {
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
+        "cached_input_tokens": cached_input_tokens,
         "cost_usd": cost,
         "model": model,
     }
@@ -145,8 +149,8 @@ def _add_step_cost(costs, step, raw_usage):
     charge = _make_usage(**raw_usage)
     previous = costs.get(step)
     if previous:
-        for field in ("input_tokens", "output_tokens", "cost_usd"):
-            charge[field] += previous[field]
+        for field in ("input_tokens", "output_tokens", "cached_input_tokens", "cost_usd"):
+            charge[field] += previous.get(field, 0)
     costs[step] = charge
 
 

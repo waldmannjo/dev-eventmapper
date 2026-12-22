@@ -258,3 +258,21 @@ def test_backend_default_model_is_gpt6_luna(function):
     module_name, name = function.rsplit(".", 1)
     func = getattr(importlib.import_module(module_name), name)
     assert inspect.signature(func).parameters["model_name"].default == "gpt-6-luna"
+
+
+def test_make_usage_carries_cached_tokens_without_changing_cost():
+    from app import _make_usage
+    plain = _make_usage(1_000_000, 0, "gpt-6-luna")
+    cached = _make_usage(1_000_000, 0, "gpt-6-luna", cached_input_tokens=600_000)
+    assert plain["cached_input_tokens"] == 0
+    assert cached["cached_input_tokens"] == 600_000
+    assert cached["cost_usd"] == plain["cost_usd"]
+
+
+def test_add_step_cost_sums_cached_tokens():
+    from app import _add_step_cost
+    costs = {}
+    _add_step_cost(costs, "step4_llm", {"input_tokens": 10, "output_tokens": 1, "model": "gpt-6-luna", "cached_input_tokens": 4})
+    _add_step_cost(costs, "step4_llm", {"input_tokens": 10, "output_tokens": 1, "model": "gpt-6-luna"})
+    assert costs["step4_llm"]["cached_input_tokens"] == 4
+    assert costs["step4_llm"]["input_tokens"] == 20
