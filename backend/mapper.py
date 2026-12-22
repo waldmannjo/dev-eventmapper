@@ -11,7 +11,7 @@ from threading import Lock
 
 import numpy as np
 import pandas as pd
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, AuthenticationError, NotFoundError, PermissionDeniedError, RateLimitError
 # Fix for corporate proxy SSL issues when downloading models
 os.environ["HF_HUB_DISABLE_SSL_VERIFY"] = "1"
 os.environ["REQUESTS_CA_BUNDLE"] = ""
@@ -409,8 +409,43 @@ def _parse_llm_confidence(value):
         return None
     return float(value)
 
-async def classify_single_row(async_client, row_text, candidates, hist_str, model_name, semaphore):
+# Per-request timeout (seconds) for the LLM fallback; the SDK default read timeout is 600 s.
+LLM_TIMEOUT_SECONDS = 90.0
+LLM_MAX_RETRIES = 3
+
+
+class LLMRunHealth:
+    """Failures seen by one Step-4 fallback run. A fatal error stops calls that have not started."""
+
+    def __init__(self):
+        self.fatal = None
+        self.first_error = None
+
+    @staticmethod
+    def is_fatal(error):
+        """Errors that every remaining call would hit too: bad key, no access, unknown model, no quota."""
+        if isinstance(error, (AuthenticationError, PermissionDeniedError, NotFoundError)):
+            return True
+        return isinstance(error, RateLimitError) and (
+            getattr(error, "code", None) == "insufficient_quota" or "insufficient_quota" in str(error)
+        )
+
+    def record(self, error):
+        message = f"{type(error).__name__}: {error}"
+        if self.first_error is None:
+            self.first_error = message
+        if self.fatal is None and self.is_fatal(error):
+            self.fatal = message
+
+    @property
+    def error(self):
+        return self.fatal or self.first_error
+
+
+async def classify_single_row(async_client, row_text, candidates, hist_str, model_name, semaphore, health=None):
     async with semaphore:
+        if health is not None and health.fatal:
+            return None, {"input_tokens": 0, "output_tokens": 0, "model": model_name}
         cand_str = "\n".join([
             f"- {c['code']} ({c['desc']}) — similarity: {c['score']:.0%}"
             for c in candidates
@@ -461,14 +496,16 @@ async def classify_single_row(async_client, row_text, candidates, hist_str, mode
             return result, raw_usage
         except Exception as e:
             print(f"LLM Error: {e}")
+            if health is not None:
+                health.record(e)
             return None, raw_usage
 
-async def run_llm_batch_async(api_key, tasks_data, model_name, progress_callback=None):
+async def run_llm_batch_async(api_key, tasks_data, model_name, progress_callback=None, health=None):
     """
     tasks_data: List of dicts { 'index': int, 'text': str, 'candidates': list, 'hist_str': str }
     """
     import time as _time
-    async_client = AsyncOpenAI(api_key=api_key)
+    async_client = AsyncOpenAI(api_key=api_key, timeout=LLM_TIMEOUT_SECONDS, max_retries=LLM_MAX_RETRIES)
     semaphore = asyncio.Semaphore(15) # Max 15 concurrent requests
 
     total = len(tasks_data)
@@ -483,7 +520,8 @@ async def run_llm_batch_async(api_key, tasks_data, model_name, progress_callback
             item['candidates'],
             item['hist_str'],
             model_name,
-            semaphore
+            semaphore,
+            health,
         )
         completed += 1
         if progress_callback:
@@ -747,6 +785,7 @@ def run_mapping_step4(client, df, model_name, threshold: float = 0.60, progress_
     total_unsure = len(unsure_indices)
 
     llm_usage = None
+    health = LLMRunHealth()
     if total_unsure > 0:
         if progress_callback: progress_callback(0.7, f"Starting LLM batch processing for {total_unsure} rows...")
         
@@ -795,9 +834,10 @@ def run_mapping_step4(client, df, model_name, threshold: float = 0.60, progress_
         try:
             # Extract API Key safely
             api_key = client.api_key
-            results, llm_usage = asyncio.run(run_llm_batch_async(api_key, tasks_data, model_name, progress_callback))
+            results, llm_usage = asyncio.run(run_llm_batch_async(api_key, tasks_data, model_name, progress_callback, health))
         except Exception as e:
             print(f"Async Batch Error: {e}")
+            health.record(e)
             df.loc[unsure_indices, "source"] = "llm-failed"
 
         # Process Results: one row per guard, so a bad result fails only its own row
@@ -831,6 +871,9 @@ def run_mapping_step4(client, df, model_name, threshold: float = 0.60, progress_
     df.attrs["mapping_report"] = {
         "history_rows": 0 if df_hist is None or hist_vecs is None else len(df_hist),
         "history_error": history_error,
+        "llm_rows": total_unsure,
+        "llm_failed": int((df.loc[unsure_indices, "source"] == "llm-failed").sum()),
+        "llm_error": health.error,
     }
     df.index = original_index
     return df, step4_usage

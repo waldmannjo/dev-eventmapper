@@ -194,6 +194,12 @@ def _mapping_report_warnings(report) -> list[str]:
             f"History matching was unavailable for this run{reason}. Every row was mapped without "
             "historical matches, so review the result before importing."
         )
+    if report.get("llm_failed"):
+        reason = f" ({report['llm_error']})" if report.get("llm_error") else " (no valid code in the answer)"
+        warnings.append(
+            f"The LLM fallback failed for {report['llm_failed']} of {report['llm_rows']} rows{reason}. "
+            "Those rows keep the pre-LLM code with source llm-failed; review them before importing."
+        )
     return warnings
 
 
