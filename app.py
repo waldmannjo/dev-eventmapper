@@ -193,6 +193,11 @@ def _mapping_report_warnings(report) -> list[str]:
     return warnings
 
 
+def _columns_not_in_import(df_display) -> list[str]:
+    """Extra input columns the plain import file leaves out (explanation columns are expected)."""
+    return [c for c in df_display.columns if c not in PLAIN_EXPORT_COLUMNS and c not in EXPLANATION_COLUMNS]
+
+
 def _plain_mapping_csv(df_display) -> bytes:
     missing = [c for c in PLAIN_EXPORT_COLUMNS if c not in df_display.columns]
     if missing:
@@ -1011,6 +1016,13 @@ if st.session_state.current_step >= 4 and workflow.final_is_current(st.session_s
     df_final_display = _final_display_frame(st.session_state.df_final)
 
     st.dataframe(df_final_display, width="stretch")
+
+    _not_in_import = _columns_not_in_import(df_final_display)
+    if _not_in_import:
+        st.warning(
+            f"Not in the import file: {', '.join(_not_in_import)}. Download Mapping keeps its six columns; "
+            "these columns are still in the table and in Download with explanation."
+        )
 
     try:
         csv_data = _plain_mapping_csv(df_final_display)

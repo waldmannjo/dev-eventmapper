@@ -10,7 +10,7 @@ import pandas as pd
 import pytest
 
 import backend.mapper as mapper_module
-from app import _final_display_frame, _plain_mapping_csv
+from app import _columns_not_in_import, _final_display_frame, _plain_mapping_csv
 from backend.mapper import run_mapping_step4
 from backend.merger import merge_data_step3
 from codes import CODES
@@ -112,3 +112,13 @@ def test_plain_csv_refuses_duplicated_import_columns():
 
     with pytest.raises(ValueError, match="duplicate column"):
         _plain_mapping_csv(display)
+
+
+def test_columns_not_in_import_names_extra_input_columns_only():
+    display = _final_display_frame(_df_final(Category="Delivery", **{"AEB event code": "ARR"}))
+
+    assert _columns_not_in_import(display) == ["Category", "AEB event code (input)"]
+
+
+def test_columns_not_in_import_is_empty_for_a_standard_result():
+    assert _columns_not_in_import(_final_display_frame(_df_final())) == []

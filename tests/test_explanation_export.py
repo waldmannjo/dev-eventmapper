@@ -143,3 +143,18 @@ def test_explanation_csv_neutralises_column_names():
     df = _display_df().rename(columns={"reasoning": "=cmd"})
 
     assert _parse(_explanation_csv(df), ";")[0][8] == "'=cmd"
+
+
+def test_step4_warns_which_columns_are_not_in_the_import_file(real_streamlit):
+    at = _step4_app(real_streamlit, _step4_result().assign(Category="Delivery", Remarks="x"))
+
+    assert not at.exception
+    labels = [e.proto.label for e in at.get("download_button")]
+    assert len(labels) == 2
+    assert any("Not in the import file: Category, Remarks" in w.value for w in at.warning)
+
+
+def test_step4_shows_no_column_warning_for_a_standard_result(real_streamlit):
+    at = _step4_app(real_streamlit, _step4_result())
+
+    assert not any("Not in the import file" in w.value for w in at.warning)
