@@ -13,6 +13,7 @@ streamlit run app.py           # Run the app
 pip install -r requirements.txt # Install deps
 pytest tests/ -v               # Run tests (~25s)
 venv/bin/python -m pytest tests/ -q   # without an activated venv (bare `python` is not on PATH)
+pytest -m eval                 # offline eval gate on the real history (~20 s, free; needs examples/history_* cache)
 ```
 
 ## Key Files

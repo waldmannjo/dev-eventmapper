@@ -68,3 +68,13 @@ def real_streamlit():
         for k in [k for k in sys.modules if k == "streamlit" or k.startswith("streamlit.")]:
             del sys.modules[k]
         sys.modules.update(saved)
+
+
+def pytest_collection_modifyitems(config, items):
+    """The offline eval gate (marker `eval`) is slow; run it only when `-m` names it."""
+    if "eval" in (config.getoption("markexpr") or ""):
+        return
+    skip = pytest.mark.skip(reason="offline eval gate: run with `pytest -m eval`")
+    for item in items:
+        if "eval" in item.keywords:
+            item.add_marker(skip)
