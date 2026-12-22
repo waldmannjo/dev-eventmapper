@@ -349,16 +349,18 @@ def find_contrastive_example(query_vec, df_hist, hist_vecs, top_candidate_code, 
     return None
 
 
-# needs_review thresholds (plan change 3). Guesses taken from the existing prompt
-# annotation, not measured.
-KNN_REVIEW_CONSENSUS = 0.80
+# needs_review thresholds (plan change 3). A k-NN match skips review only when all
+# neighbours agree: offline leave-one-out on unseen descriptions (scripts/offline_eval.py knn)
+# measured 3-of-5 votes at ~74% and 4-of-5 at ~80% precision, unanimous at ~97%.
+# CE_REVIEW_GAP is a guess from the existing prompt annotation, not measured.
+KNN_REVIEW_CONSENSUS = 1.0
 CE_REVIEW_GAP = 0.05
 
 
 def _needs_review(source, confidence, candidates):
     """Per-source review rule; raw confidence is not comparable across sources."""
     if source == "history-knn":
-        return confidence < KNN_REVIEW_CONSENSUS
+        return confidence < KNN_REVIEW_CONSENSUS - 1e-9
     if source == "emb+ce":
         return len(candidates) > 1 and candidates[0]["score"] - candidates[1]["score"] < CE_REVIEW_GAP
     # "llm-batch": LLM self-reported confidence does not separate good from bad
