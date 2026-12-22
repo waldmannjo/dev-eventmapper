@@ -1,0 +1,180 @@
+# Architecture & Mapping-Quality Audit — Eventmapper
+
+**Date:** 2026-12-21 · **Base:** `main` @ a9422aa (v2.1.0)
+**Method:** 6 read-only analysts (mapping engine, data/eval, LLM steps 0–3, cost, app architecture, reliability/ops) + 3 adversarial verifiers that re-opened every cited line and re-ran measurements. No OpenAI calls were made; all numbers are offline.
+**Evidence labels:** **[M]** measured offline · **[I]** inferred/modeled · **[P]** measured on a *proxy* (history vectors used as queries — production queries use a different template, see Q1; treat as upper bounds).
+
+Reproducible measurements: `scripts/offline_eval.py knn` (k-NN leave-one-out per threshold, consensus band and residual rows) and `scripts/offline_eval.py keywords` (keyword/BM25 diagnostics). The original agent scratch scripts and raw findings were in a session scratchpad that has since been cleared; the integrity fixes from §2 (I1–I7) are on branch `fix/integrity-hardening`.
+
+---
+
+## Status 2026-12-22
+
+**Done: Tier 0 integrity fixes I1–I7**, merged in PR #37 (merge commit 5398cc8, live on Streamlit Cloud):
+- I1: plain CSV fixed to `PLAIN_EXPORT_COLUMNS`. Input columns named like an export column get an "(input)" suffix. Step 4 warns which extra columns are not in the import file. Owner decision: warn, keep it a `fix` (nobody relies on a 7th column).
+- I2: post-transform validation. I3: failed history load no longer cached. I4: LLM failures reported, fatal-error circuit breaker, 90 s timeout. I5: only 5-of-5 k-NN votes skip review. I6: TLS workaround in `backend/netcompat.py`. I7: content-keyed history cache.
+- `scripts/offline_eval.py knn|keywords` reproduces the audit's k-NN and keyword measurements, including the residual rows (`knn`).
+
+**Not released yet:** `python scripts/release.py` should propose 2.1.1 (only fix/harden/chore commits).
+
+**Real Step-4 run on the branch (2026-12-22):** a trans-o-flex-style status list, 74 rows (SE codes 6–99; probably `input_examples/TOF.pdf`).
+- 74/74 rows went to the LLM (`llm-batch`), 0 `llm-failed`. The new client and failure reporting work against the real API. The history cache was rebuilt once.
+- **History k-NN decided 0 rows**, although 58/74 descriptions are verbatim in the history and 57 of them carry one unanimous code there. The LLM reproduced the history code in 57/57 (the 58th, "Selbstabholer", is a 1:1 INF/ARR tie). Cost: 74 LLM calls and 74 review flags instead of ~17. Probable cause: the query/history template mismatch (Q1); the history loaded, since the LLM cited exact historical examples.
+- Cross-encoder candidate scores were 0.00–0.06 on every row, so every row got the all-32-codes prompt (Q2/Q6 confirmed).
+- Duplicate keys: event codes 7 and 8 appear twice (PDF pages 3 and 6) and reach the import file (Q7 verification flags).
+- The 16 rows without a verbatim history match carry LLM confidence 0.88–0.99 and deserve a domain review, e.g. "Schadensmeldung wegen Beschädigung an Kunde" → WRN, "Ware vernichtet" → UTD (Q4).
+
+**Next: Q1** (symmetric k-NN embedding) on a new branch: embed a description-only query vector in the history template for the history lookup, keeping the structured vector for catalog similarity. Acceptance: re-run the same document and expect ~57 rows as unanimous `history-knn` without review, with unchanged codes. Optionally run a ≈$0.001 probe first that embeds both templates for those descriptions and compares cosines.
+
+**Open:**
+- Does the downstream import accept duplicate (event code, reason code) pairs?
+- I8 (dependency pinning + CI) as its own PR.
+- §6 decisions 1–3, 5, 6.
+
+---
+
+## 1. Executive summary
+
+1. **The effective Step-4 pipeline is much simpler than the designed one.** k-NN fires on ~half the rows; for everything else the cross-encoder produces near-zero scores (median sigmoid 0.001, ≥98.7% below the 0.20 "no-signal" cut **[M]**), so practically every non-k-NN row goes to the LLM via the **weakest prompt path**: all 32 codes as bare names, no definitions, every code labelled "similarity: 0%", plus a bogus "gap 0.0%" hint (`mapper.py:416-425, 751-753`). BM25, keyword boost, score fusion and the CE shortlist reach `final_code` on only ~1.3% of LLM rows. **Mapping quality today = k-NN quality + quality of that one weak LLM prompt.**
+2. **The biggest quality lever is therefore the LLM fallback prompt** (definitions, strict 32-code enum, neighbours with similarities), not retrieval tuning. Retrieval fixes are *inert* until the prompt/gate is fixed — do them in that order or they will look like failures.
+3. **k-NN is the strongest signal but has unreviewed weak bands:** 3-of-5 votes are 74% precise, 4-of-5 votes 80.5% — and the 4-of-5 band is auto-accepted with `needs_review=False` **[P]**. Query and history are embedded with *different templates*, so the 0.93 threshold is uncalibrated for production.
+4. **Integrity bugs (confirmed by reproduction):** the "six-column" plain import CSV gets extra columns whenever the input has one (combined-mode LLM `Category`, debug uploads, AI-transform `copy`) — `confidence`/`source` shift right; a failed history load is cached process-wide and silently disables k-NN for all users until reboot; Step-4 LLM failures (bad key, quota, model not enabled) produce `llm-failed` rows with no UI message.
+5. **Extraction can't handle real carrier files correctly:** `df.to_string()` + 100k-char cap cuts the DACHSER status sheet entirely; validity matrices (DPDDE) have no correct merge strategy (cross-join invents 81% invalid pairs).
+6. **Costs are already low** (a 1,541-row run ≈ $0.33 on gpt-5.4-nano, dominated by the Step-4 fallback **[I]**). The only hard saving is the GPT-6 Luna per-token price (−50% input / −60% output vs nano), which is an owner decision. Several "obvious" savings are traps (see §4).
+7. **There is no way to measure any of this.** No CI, no regression gate; the paid evaluator was never baselined. **Build the free eval gate first** — it is the enabler for every other mapping or model change.
+
+---
+
+## 2. Tier 0 — Integrity fixes (no change to correct outputs; do now)
+
+| # | Fix | Evidence | Effort |
+|---|-----|----------|--------|
+| I1 | **Lock the plain CSV to exactly 6 columns** (`Statuscode, Reasoncode, final_code, Description, confidence, source`, display-renamed). Select explicitly; **raise an English error** if `Statuscode` or `final_code` is missing (don't blank-fill — that would make a broken import look valid). Add an end-to-end contract test (extra input column → still 6 fields, byte snapshot). | `_plain_mapping_csv` drops only `EXPLANATION_COLUMNS` (`app.py:170-172`); `normalize_combined_codes` keeps extra columns (`merger.py:78-79`). Repro: `01;A;IOD;Zugestellt;Delivery;0.391;emb+ce` (7 fields) **[M]**. Contradicts the 2.0.0 changelog promise. | S |
+| I2 | **Re-validate after AI transform:** column set must stay exactly {Statuscode, Reasoncode, Description}, Statuscode non-blank; reject plans that rename/copy into new columns. | `merger.py:221-232`, `workflow.py:108-114`; `replace`→blank code and `copy`→new column reproduced **[M]**. | S |
+| I3 | **Don't cache history-load failure.** Let transient errors raise out of `@st.cache_resource` (exceptions aren't cached); anchor `HISTORY_FILE` to `Path(__file__)`; warn in Step 4 when history is off. | `mapper.py:225-273` catch-all → `(None, None)` cached; user B with valid key gets 0 embedding calls **[M]**. | S |
+| I4 | **Surface Step-4 LLM failures.** Circuit-breaker only for Auth/PermissionDenied/model-NotFound/insufficient_quota (keep already-paid results); BadRequest stays per-row. Explicit client timeout/retries; per-run summary (rows per source, `llm-failed` count + first error). | `mapper.py:443-462, 785-790`; quota error → 3/3 `llm-failed`, no exception **[M]**. SDK default read timeout 600 s. | S |
+| I5 | **Only 5-of-5 k-NN votes skip review** (raise `KNN_REVIEW_CONSENSUS`). Touches only `needs_review` (an explanation column) — no mapping or cost change. | 4-of-5 band: 80.5% precision, `needs_review=False` **[P]**; `mapper.py:352, 358-359`. | S |
+| I6 | **One SSL-bypass bootstrap** (keep it disabled): today only the `ssl.create_default_context` patch in `app.py` works; the HF `get_session().verify` patch and `HF_HUB_DISABLE_SSL_VERIFY` are dead on hub 1.5 → scripts/eval fail behind the proxy. Use hub's public `set_client_factory`; add a CERT_NONE test. | `mapper.py:14-26` no-op **[M]**; `app.py:5-24`; `conftest.py:9-24`. | S |
+| I7 | **Content-hash the history cache key** (sha256 of the exact embedded texts + model + dims) instead of mtime + manual `HIST_FORMAT_VERSION`; atomic writes. A synonym edit today silently desyncs query vs history normalization. | `mapper.py:206-214, 262-266`. | S |
+| I8 | **Pin dependencies + add CI.** `requirements.in` → compiled lock (keep the CPU-torch index line and `torch==X+cpu`), pytest to dev reqs; GitHub Actions running `pytest`. Streamlit Cloud currently resolves pandas 3 / openai 3 / sentence-transformers 6 / hub 2 vs. the tested 2.x/5.x/1.x set. | `requirements.txt` has lower bounds only; `.github/workflows` has no test job. | S–M |
+
+---
+
+## 3. Tier 1 — Mapping quality (strict order)
+
+**Q0 — Free eval gate (enabler).** Turn `scripts/offline_eval.py` (k-NN LOO + keyword precision) into a pytest marker / CI gate; slice cached vectors in `validate_phase1.py` instead of re-embedding (`validate_phase1.py:53`), pass the production `MAPPER_CONFIG`, and report per-code P/R, confusion matrix, per-source precision, unreviewed-error rate. One **≈$0.001 probe** embedding ~200 holdout rows in the *production* query template turns the proxy numbers into real ones. Fix the gold-set errors (POSTCH sheet name, DPDDE `Additional_Exception Codes`) and the invalid `TRA` code in `test_mapping_evaluation.py:24`.
+
+**Q1 — Symmetric k-NN embedding.** History is embedded as `Carrier shipment event: Description: <desc>` (`mapper.py:219`), queries as `… status code: X. reason code: Y. description: …` (`:577-589`). Embed a second, description-only query vector in the history template for the k-NN lookup (no cache rebuild; ~20 tokens/row). Then recalibrate `knn_threshold` on the gate. Expected: more rows on the 92–95%-precise path, fewer LLM calls — **size unmeasured** until Q0's probe.
+
+**Q2 — Rewrite the LLM fallback prompt** (`classify_single_row`). Static prefix: all 32 codes **with definitions** (~2.2k tokens) + labelling conventions; strict `json_schema` whose `code` is an **enum of all 32** (not the shortlist — that would remove today's freedom of choice); top-5 history neighbours *with* cosine and code; drop the fake "similarity 0%" / gap lines. Keep one request per row (row-independence invariant, `mapper.py:674-675`). Removes invalid-code `llm-failed` by construction. **Cost note:** per-row input rises ~3× unless prompt caching hits — measure tokens incl. `cached_tokens` in one validate run.
+
+**Q3 — Route weak k-NN bands to the LLM.** Auto-accept only 5-of-5; send 3/5 (74%) and 4/5 (80.5%) **[P]** to the Q2 prompt with the neighbours as evidence; keep `needs_review=True` for LLM decisions. ⚠ Changes `final_code`/`source` for ~13% of rows → downstream data; gate on Q0.
+
+**Q4 — Resolve catalog vs history conventions (domain owner).** The history labels contradict `codes.py`: ETA rows are 29/31 predicted INF; BCK and CND 12/20 → INF; "Ausgang" is labelled HOU (103/105) though the keyword list says DEP; zero correct k-NN firings for ETA/BCK/CND/ARR **[M]**. Decide per code, then add "Use for / Not for" lines to ambiguous codes (ETA/INF, ARR/HIN/HUB, CAS/UTD/ERR, DEP/HOU/ITR, FER/ERR, BCK/BCF). Matters once Q2 actually sends definitions.
+
+**Q5 — Then fix retrieval** (now measurable as shortlist recall@5 that the LLM sees):
+- Keyword boost: 30.6% hit-weighted precision; a wrong code boosted ≥ gold on 47.6% of rows; ARR "facility" 970 hits at 0% because `normalize_input` rewrites hub/depot→facility on the query side only (18 keywords unreachable); substring hits like `rts` in "reports", `eta` in "details"; trailing `.` on every last keyword **[M]**. → normalize both sides, word-boundary match, data-driven keyword pruning with a CI precision floor — or drop the boost.
+- BM25: field labels alone score ERR 3.77 / INF 2.74 on every row; ERR is the BM25 argmax on 27% of rows vs 6.3% gold share; max-normalization gives the top code a fixed +0.3 **[M]**. → feed only description text; replace max-norm with RRF or a learned fusion.
+
+**Q6 — Decide the cross-encoder's fate by eval.** CE top-1 accuracy 24% / top-10 52% on history rows **[M]**; it's a zero-shot passage-retrieval model scoring short phrases against long bilingual definitions. If the gate shows no loss, remove it → drops torch (~0.6 GB RSS, 20–40 s import, model download) from the deploy. ⚠ **Trap:** do *not* just set `use_multilingual_ce=False` — that revives the dead `emb` path (`mapper.py:707-717`), which auto-accepts on uncalibrated fused scores without any LLM call. Replace with an explicit "all non-k-NN rows → LLM" rule.
+
+**Q7 — Extraction fidelity (garbage in → garbage out).**
+- **Excel rendering (high):** `df.to_string()` is 54–75% padding; DACHSER (142k chars) is cut at 100k, and its gold sheet "Status Codes ASL" starts at char 110,597 — it never reaches the LLM **[M]**. Read with `header=None, dtype=str, keep_default_na=False`, drop empty rows/cols, compact TSV with row locators, per-sheet cap with a manifest of truncated sheets. Tokens −20–45% on Excel sources **[M]**; DACHSER fits whole.
+- **Validity matrices:** add a "pairs from matrix" Step-3 strategy (default marker `X`; `–`/blank invalid; stop before legend blocks). DPDDE: 319 correct pairs vs 1,683 cross-join (81% invented) or 17 status-only rows **[M]**. Emit exactly the 3 standard columns.
+- **PDF:** pypdf `extraction_mode='layout'` resolves the TOF "15 1. Fehlmeldung" SE/Zusatz ambiguity **[M]**; derive cells from header column offsets (don't collapse spaces — that re-loses empty columns).
+- **Verification flags ($0):** code not found in source text, duplicate (Status, Reason) keys (TOF has 2 **[M]**), coverage hint — shown in the Step-2 editors, kept out of `df_merged`.
+- **Strict schemas** for Steps 1–3 (array-of-arrays rows, not per-row objects, to save output tokens); check `response.status == "incomplete"`. Confirm strict-schema support on GPT-6 first.
+- **(L) Deterministic slicing for structured inputs:** the LLM *locates* sheet/header/columns via a schema; code copies the cells verbatim. Removes transcription errors and Step-2 LLM cost for xlsx/csv, introduces locator/cleaning errors → behind a flag until the gold-set comparison passes.
+
+---
+
+## 4. Tier 2 — Cost
+
+Per-run baseline, 1,541-row file, 100% of non-k-NN rows on the all-32 prompt **[I]**: query embeddings $0.008; Step-4 fallback gpt-5.4-nano **$0.315** · gpt-6-luna $0.151 · gpt-5.4-mini $1.17 · gpt-6.2-sol $3.01 · gpt-5.5 $7.81. Steps 1+2 (DPDDE, nano) ≈ $0.01. History cold-start re-embed ≈ $0.03.
+
+| # | Proposal | Saving | Status |
+|---|----------|--------|--------|
+| C1 | **Default model → cheapest latest-gen tier** (gpt-6-luna) for Steps 3/4, maybe 1/2. Use a per-step `STEP_DEFAULTS` registry instead of `index=0`. | −50% input / −60% output per token (from `PRICING`) | **Owner decision**: matches "always latest", but bde89fe made GPT-6 opt-in deliberately today. Gate on one `validate_phase1` parity run. |
+| C2 | Set `reasoning.effort` explicitly per step; capture `cached_tokens` and `reasoning_tokens`; add `cached_input` rates to `PRICING`; test `PRICING ⊇ MODEL_CONFIG` (unknown model silently shows $0 today). | Unknown until measured; makes the cost display honest | S, eval-gated |
+| C3 | Compact Excel rendering (Q7). | −20–45% Step 1/2 input on Excel **[M]** | S |
+| C4 | Pre-run estimate + confirm for the Step-4 fallback; expose `max_llm_rows` (plumbing exists: least-confident-first + `llm-deferred`). | Prevents surprise bills on large files | M |
+| C5 | **Prebuilt history artifact** built once with the owner's key: dedupe to 7,965 unique texts (−27.5%), float32 pre-normalized, `.npy` (`allow_pickle=False`) + parquet + sha256 manifest. Also fixes **non-reproducibility**: re-embedding identical texts differs by up to 0.0096 **[M]**, so k-NN decisions near 0.93 change across cold starts. float32 flips 0–1 of 2,287 decisions **[P]**. | $0.03 + ~22 sequential calls per cold start, no longer charged to a random user | M |
+| C6 | Precompute history filtering + normalization once in the cached loader (today: two 90 MB copies + 0.74 s per run). | ~1 s/run, −90–180 MB peak | S, output-neutral in float64 |
+| C7 | Document-first, identical-prefix prompts for Steps 1/2 + `prompt_cache_key`. | $0.002–0.05/run | Low; only together with C2 |
+| C8 | Deterministic structured extraction (Q7, L). | Step-2 LLM cost → $0 for xlsx/csv | L |
+
+**Rejected / traps:**
+- *Multi-row batching of the fallback* (modeled −55%): breaks the row-independence invariant (`mapper.py:674-675`, commit 034fe8d). Only as a separate experiment with an order-shuffle test.
+- *Reducing embedding dimensions*: OpenAI bills per token, not per dimension → saves $0 (the "67% reduction" comment at `mapper.py:38` is wrong about API cost).
+- *Memoizing LLM results for slider re-runs* (COST-3/REL-9): refuted — the Step-4 controls only render at `current_step == 3`, and nothing returns there without a re-merge. The real gap is the missing **"Change mapping settings" button in Step 4** (go back to step 3 without re-merging); add a content-keyed memo only together with it.
+- *Turning the CE off via config* — see Q6.
+
+---
+
+## 5. Tier 3 — Target architecture
+
+**Today:** a 1,054-line Streamlit script holds UI, export, cost and candidate helpers (importing `app` runs the whole UI, 24.7 s **[M]**); `mapper.py` (820 lines) imports streamlit; `backend/__init__` eagerly imports mapper → torch for every backend import; config lives in two diverging places with dead keys (`embedding_dimensions`, `confidence_threshold` never read **[M]**); four copy-pasted OpenAI error ladders; four separate `responses.create(json_object)` call sites; `AsyncOpenAI(api_key=client.api_key)` re-built inside the mapper; stages hand data over as CSV strings parsed and re-serialized several times. **`backend/workflow.py` is the best-designed part** (pure functions over a mapping, revision-based invalidation) — keep that pattern.
+
+**Target** (keep the `backend` package name; re-export shims so imports keep working):
+
+```
+backend/
+  bootstrap.py   corporate TLS workaround, called first by app/scripts/tests (I6)
+  config.py      frozen MapperConfig dataclass, single source, .fingerprint() → cache key + run report; Paths anchored to package
+  models.py      ModelSpec registry (id, generation, tier, rates incl. cached), STEP_DEFAULTS, cost math (from app.py)
+  llm.py         LLMClient protocol: complete_json(schema=…), acomplete_json, embed → (result, Usage); OpenAI adapter builds sync+async from one settings object; typed errors (Auth/Quota/RateLimited/Unavailable)
+  contracts.py   SourceText, Analysis, Extraction (DataFrames, parsed once), CodeTable.validate() (I1/I2), MappingResult(df, usage, report, config_fingerprint)
+  export.py      PLAIN_EXPORT_COLUMNS, plain + explanation CSV, formula defusing (from app.py)
+  history.py     HistoryIndex artifact load/verify/build (C5, I3, I7)
+  mapping/       knn.py · retrieval.py · fallback.py · engine.py (prepare → decide split enables C4)
+  pipeline.py    headless runner used by UI, CLI and eval → eval == production
+ui/              Streamlit pages per step + errors.py (one user_message(exc))
+cli.py           batch/headless runs
+```
+
+**Migration (each phase shippable, plain-CSV bytes unchanged for correct inputs):**
+1. Extract `export.py` + `models.py` from `app.py` and add the contract test (lands I1 cheaply).
+2. `config.py` + `bootstrap.py`; delete dead keys; make `validate_phase1.py` use the same config.
+3. `llm.py` adapter; route the 4 call sites through it; one error mapper in the UI; run report (I4).
+4. `history.py` artifact (C5/I3/I7); lazy-import torch only where the CE is used.
+5. Split `mapper.py` into `mapping/` with prepare/decide; `pipeline.py` + `cli.py`; eval runs the real pipeline.
+
+Benefits are maintainability and measurability, not accuracy: Streamlit-free tests (no `sys.modules` stubbing), production-parity eval, provider swaps as one-file changes.
+
+---
+
+## 6. Decisions only the owner can make
+
+1. **GPT-6 default** (C1): "always latest" vs today's deliberate opt-in. Recommend: one `validate_phase1` run with luna vs nano, then switch.
+2. **Downstream contract for `confidence` and `source`:** they are columns of the headerless import. Q3, a calibrated confidence, an "abstain" outcome or new source values change import *data* even with 6 columns — check with the import owner.
+3. **Code conventions** (Q4): catalog definitions vs historical labelling, per code.
+4. ~~**Extra columns** (I1): strip silently vs warn vs block.~~ **Decided 2026-12-22:** warn in Step 4 and keep the six-column file; nobody relies on a 7th column, so it is a `fix`.
+5. **Matrix semantics** (Q7): marker set, footnote asterisks (`02*`).
+6. **Gold data location:** `input_examples/` is gitignored, so no gold test can run in CI — commit a redacted fixture or keep those tests local-only (skip if absent).
+
+---
+
+## 7. Smaller items
+
+- Docs drift: `ARCHITECTURE.md:84` ("no hardcoded values remain" — `mapper.py:352-353, 470, 751` are hardcoded), `:130` ("22 tests" — there are 303), stale `.memory/diagrams` references.
+- `docs/plans/2026-02-25-unknown-carrier-improvements.md` item 3 says "DEL (Delivered): add POD" — DEL is *Delay*, IOD is *Delivered*; following it would inject wrong keywords.
+- History workbook typo `MWP` → `MPW`; 4 rows with codes not in `CODES` are re-filtered every run.
+- 133 normalized descriptions carry conflicting labels (606 rows; majority-vote ceiling 98.3%) **[M]** → offline review queue; add a `Carrier` column to enable carrier-grouped evaluation.
+- Devcontainer uses Python 3.11, venv is 3.12.
+- No `exec`/`eval` anywhere — the AI transform is an allowlisted JSON plan applied atomically (good).
+
+---
+
+## 8. Finding index (id → verdict)
+
+Verdicts from the adversarial pass; duplicates merged as noted.
+
+| Area | Findings (verdict) | Merged into |
+|------|--------------------|-------------|
+| Integrity | ARCH-1 ✔, REL-1 ◐ · ARCH-2 ✔, REL-2 ✔ · LLM-10 ✔ · REL-3 ◐, ARCH-7 ◐ · ARCH-6 ✔, REL-7 ✔ · REL-6 ◐ · REL-4 ◐, REL-5 ✔ | I1 · I3 · I2 · I4 · I6 · I7 · I8 |
+| Mapping | MAP-1 ◐ · MAP-2 ◐, COST-4 ◐ · MAP-5 ◐, DATA-1 ◐, COST-10 ◐ · MAP-6 ◐, DATA-4 ◐ · DATA-3 ◐, DATA-8 ◐ · MAP-3 ◐, DATA-2 ◐, MAP-4 ◐ · MAP-7 ◐ (corrected: history classifier only ~50–55% on residual rows → use as LLM evidence, not as decider) · DATA-5 ◐ · DATA-6 ? · MAP-9 ◐ | Q6 · Q2 · Q1 · Q3/I5 · Q4 · Q5 · Q2 · Q0 · §7 · §5 |
+| Extraction | LLM-1 ✔, COST-6 ✔ · LLM-2 ✔ · LLM-3 ◐ · LLM-4 ✔ · LLM-5 ◐ · LLM-6 ✔ · LLM-8 ◐ | Q7 · Q0 |
+| Cost | COST-1 ◐, LLM-9 ◐, ARCH-8 ◐, MAP-8 ◐ · COST-5 ✔ · COST-2 ✔ · COST-7 ◐, DATA-7 ◐ · COST-8 ✔, ARCH-9 ✔, REL-8 ◐ · LLM-7 ◐, COST-11 ◐ · COST-9 ◐ · COST-3 ✘, REL-9 ◐ | C1 · C2 · C4 · C5 · C6 · C7 · Q6 · rejected |
+| Architecture | ARCH-3 ✔, REL-10 ✔ · ARCH-4 ◐ · ARCH-5 ◐ | §5 |
+
+✔ confirmed · ◐ partly (corrected figures used above) · ? unverifiable · ✘ refuted
