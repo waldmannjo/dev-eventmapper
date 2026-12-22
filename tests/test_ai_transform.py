@@ -160,3 +160,42 @@ def test_step3_previews_and_applies_literal_space_removal_without_ai(real_stream
 
     click("Undo Last Change")
     pd.testing.assert_frame_equal(app.session_state["df_merged"], merged)
+
+
+# --- the transformed table must stay mappable --------------------------------
+
+def _merged():
+    return pd.DataFrame({"Statuscode": ["27", "28"], "Reasoncode": ["", "A"], "Description": ["x", "y"]})
+
+
+@pytest.mark.parametrize("operation", [
+    {"op": "rename", "from": "Statuscode", "to": "Code"},
+    {"op": "rename", "from": "Description", "to": "Text"},
+])
+def test_ai_transform_cannot_remove_a_standard_column(operation):
+    client = _Client(json.dumps({"operations": [operation]}))
+
+    with pytest.raises(TransformationError, match="removes the required column"):
+        apply_ai_transformation(client, _merged(), "rename")
+
+
+def test_ai_transform_cannot_blank_a_status_code():
+    client = _Client('{"operations": [{"op": "replace", "column": "Statuscode", "old": "27", "new": ""}]}')
+
+    with pytest.raises(TransformationError, match="blank status code"):
+        apply_ai_transformation(client, _merged(), "drop 27")
+
+
+def test_ai_transform_cannot_remove_every_row():
+    client = _Client('{"operations": [{"op": "filter", "column": "Statuscode", "operator": "equals", "value": "99"}]}')
+
+    with pytest.raises(TransformationError, match="every row"):
+        apply_ai_transformation(client, _merged(), "keep 99")
+
+
+def test_ai_transform_rejection_keeps_usage():
+    client = _Client('{"operations": [{"op": "replace", "column": "Statuscode", "old": "27", "new": ""}]}')
+
+    with pytest.raises(TransformationError) as error:
+        apply_ai_transformation(client, _merged(), "drop 27")
+    assert error.value.usage["input_tokens"] == 11
