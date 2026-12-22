@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+from pathlib import Path
 from threading import Lock
 
 import numpy as np
@@ -39,7 +40,8 @@ EMB_MODEL = "text-embedding-3-large" # Konsistent bleiben
 EMB_DIMENSIONS = 1024  # Reduced from 3072 for cost savings (67% reduction)
 # LOW_CONF_THRESHOLD = 0.60
 CROSS_ENCODER_MODEL_NAME = "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"
-HISTORY_FILE = "examples/CES_Umschlüsselungseinträge_all.xlsx"
+# Anchored to the repo so the history loads regardless of the working directory.
+HISTORY_FILE = str(Path(__file__).resolve().parent.parent / "examples" / "CES_Umschlüsselungseinträge_all.xlsx")
 _CODE_DEFINITIONS = {code: details for code, _, details in CODES}
 
 def sigmoid(x):
@@ -225,52 +227,52 @@ def embed_history_rows(client, rows):
 @st.cache_resource
 def load_history_examples(_client, _record_usage=None):
     """Loads historical mappings and computes their embeddings once.
-    Uses a disk cache (.npy + .pkl) to avoid re-embedding 11k+ texts on cold start."""
+    Uses a disk cache (.npy + .pkl) to avoid re-embedding 11k+ texts on cold start.
+
+    Errors propagate: st.cache_resource does not cache exceptions, so a failed
+    load (e.g. a rate-limited embedding call) is retried on the next run instead
+    of disabling history for every session until a restart."""
     if not os.path.exists(HISTORY_FILE):
         return None, None
 
-    try:
-        current_hash = _compute_history_cache_hash()
+    current_hash = _compute_history_cache_hash()
 
-        # Try loading from disk cache
-        if (os.path.exists(CACHE_EMBEDDINGS) and os.path.exists(CACHE_DF)
-                and os.path.exists(CACHE_META)):
-            with open(CACHE_META, "r") as f:
-                meta = json.load(f)
-            if meta.get("hash") == current_hash:
-                hist_vecs = np.load(CACHE_EMBEDDINGS)
-                df_hist = pd.read_pickle(CACHE_DF)
-                if not df_hist.empty and len(hist_vecs) == len(df_hist):
-                    return df_hist, hist_vecs
+    # Try loading from disk cache
+    if (os.path.exists(CACHE_EMBEDDINGS) and os.path.exists(CACHE_DF)
+            and os.path.exists(CACHE_META)):
+        with open(CACHE_META, "r") as f:
+            meta = json.load(f)
+        if meta.get("hash") == current_hash:
+            hist_vecs = np.load(CACHE_EMBEDDINGS)
+            df_hist = pd.read_pickle(CACHE_DF)
+            if not df_hist.empty and len(hist_vecs) == len(df_hist):
+                return df_hist, hist_vecs
 
-        # Cache miss — compute from scratch
-        df_hist = pd.read_excel(HISTORY_FILE)
-        req_cols = ['Description', 'AEB Event Code']
-        if not all(c in df_hist.columns for c in req_cols):
-            return None, None
-
-        df_hist = df_hist.dropna(subset=['Description', 'AEB Event Code'])
-
-        if df_hist.empty:
-            return None, None
-
-        hist_vecs, usage = embed_history_rows(_client, df_hist)
-        if _record_usage is not None:
-            _record_usage(usage)
-
-        # Save to disk cache
-        try:
-            np.save(CACHE_EMBEDDINGS, hist_vecs)
-            df_hist.to_pickle(CACHE_DF)
-            with open(CACHE_META, "w") as f:
-                json.dump({"hash": current_hash}, f)
-        except Exception as e:
-            print(f"Cache save warning: {e}")
-
-        return df_hist, hist_vecs
-    except Exception as e:
-        print(f"History Loading Error: {e}")
+    # Cache miss — compute from scratch
+    df_hist = pd.read_excel(HISTORY_FILE)
+    req_cols = ['Description', 'AEB Event Code']
+    if not all(c in df_hist.columns for c in req_cols):
         return None, None
+
+    df_hist = df_hist.dropna(subset=['Description', 'AEB Event Code'])
+
+    if df_hist.empty:
+        return None, None
+
+    hist_vecs, usage = embed_history_rows(_client, df_hist)
+    if _record_usage is not None:
+        _record_usage(usage)
+
+    # Save to disk cache
+    try:
+        np.save(CACHE_EMBEDDINGS, hist_vecs)
+        df_hist.to_pickle(CACHE_DF)
+        with open(CACHE_META, "w") as f:
+            json.dump({"hash": current_hash}, f)
+    except Exception as e:
+        print(f"Cache save warning: {e}")
+
+    return df_hist, hist_vecs
 
 def _rank_history_rows(query_vectors, history_vectors, limit, knn_threshold, block_size=128):
     """Search in bounded blocks and keep only the neighbors needed by callers."""
@@ -549,7 +551,16 @@ def run_mapping_step4(client, df, model_name, threshold: float = 0.60, progress_
 
     # Ressourcen laden
     history_usage = []
-    df_hist, hist_vecs = load_history_examples(client, history_usage.append) if history is None else history
+    history_error = None
+    if history is None:
+        try:
+            df_hist, hist_vecs = load_history_examples(client, history_usage.append)
+        except Exception as e:
+            print(f"History Loading Error: {e}")
+            df_hist, hist_vecs = None, None
+            history_error = f"{type(e).__name__}: {e}"
+    else:
+        df_hist, hist_vecs = history
     if df_hist is not None and hist_vecs is not None:
         supported = df_hist["AEB Event Code"].isin(_CODE_DEFINITIONS)
         if not supported.all():
@@ -816,6 +827,10 @@ def run_mapping_step4(client, df, model_name, threshold: float = 0.60, progress_
             "model": EMB_MODEL,
         },
         "step4_llm": llm_usage,
+    }
+    df.attrs["mapping_report"] = {
+        "history_rows": 0 if df_hist is None or hist_vecs is None else len(df_hist),
+        "history_error": history_error,
     }
     df.index = original_index
     return df, step4_usage

@@ -183,6 +183,20 @@ def _final_display_frame(df_final):
     return df_final[ordered].rename(columns=_DISPLAY_RENAME)
 
 
+def _mapping_report_warnings(report) -> list[str]:
+    """English warnings for a Step-4 run that silently lost a mapping signal."""
+    if not report:
+        return []
+    warnings = []
+    if report.get("history_rows") == 0:
+        reason = f" ({report['history_error']})" if report.get("history_error") else ""
+        warnings.append(
+            f"History matching was unavailable for this run{reason}. Every row was mapped without "
+            "historical matches, so review the result before importing."
+        )
+    return warnings
+
+
 def _plain_mapping_csv(df_display) -> bytes:
     missing = [c for c in PLAIN_EXPORT_COLUMNS if c not in df_display.columns]
     if missing:
@@ -993,6 +1007,8 @@ if st.session_state.current_step >= 4 and workflow.final_is_current(st.session_s
     st.divider()
     st.header("✅ Step 4: Final Mapping")
 
+    for _warning in _mapping_report_warnings(st.session_state.df_final.attrs.get("mapping_report")):
+        st.warning(_warning)
     df_final_display = _final_display_frame(st.session_state.df_final)
 
     st.dataframe(df_final_display, width="stretch")
