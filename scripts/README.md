@@ -21,7 +21,7 @@ Free, offline diagnostics of the Step-4 signals; no OpenAI calls. Needs the
 history cache in `examples/` (built by the first Step-4 run in the app).
 
 ```bash
-python scripts/offline_eval.py knn        # leave-one-out k-NN coverage/precision per threshold and consensus band
+python scripts/offline_eval.py knn        # leave-one-out k-NN coverage/precision per threshold, consensus band and residual rows
 python scripts/offline_eval.py keywords   # keyword-boost precision, unreachable keywords, BM25 label bias
 ```
 

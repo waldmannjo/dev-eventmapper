@@ -106,6 +106,16 @@ def run_knn(args):
             if band.any():
                 print(f"  consensus [{lo}, {hi}) at {args.threshold}: n={band.sum()} "
                       f"({band.sum() / top.sum():.1%} of fired)  precision {correct[band].mean():.3f}")
+        # Residual: rows k-NN does not decide today; what a history classifier would face.
+        residual = ~(top & (cons >= args.consensus))
+        print(f"  residual (not fired at {args.threshold}/{args.consensus}): n={residual.sum()}  "
+              f"top-1 neighbour accuracy {(labels[idx[residual, 0]] == labels[residual]).mean():.3f}  "
+              f"vote accuracy {correct[residual].mean():.3f}")
+        for t in (0.90, 0.88, 0.85):
+            unanimous = residual & (sims[:, 0] >= t) & (cons >= 1.0 - 1e-9)
+            if unanimous.any():
+                print(f"    unanimous vote, top-1 >= {t:.2f}: {unanimous.sum() / residual.sum():.1%} of residual  "
+                      f"precision {correct[unanimous].mean():.3f}")
 
 
 def _word_hit(keyword, text):
