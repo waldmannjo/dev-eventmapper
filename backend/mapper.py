@@ -473,6 +473,49 @@ class LLMRunHealth:
         return self.fatal or self.first_error
 
 
+NEIGHBOUR_HEADING = "Most similar history rows (code | cosine | description):"
+MAX_PROMPT_NEIGHBOURS = 5
+
+_FALLBACK_ROLE = (
+    "You map logistics carrier status events to AEB event codes.\n"
+    "Each request gives one carrier event (status code, reason code and description, as far as known) "
+    "and the most similar rows from this company's mapping history. "
+    "Choose the single AEB event code from the catalog below that fits the carrier event best."
+)
+_FALLBACK_CONVENTIONS = (
+    "Conventions:\n"
+    "- Map the event the carrier reports, not what may happen next.\n"
+    "- The history rows show how this company labels similar events. Weigh them by their cosine "
+    "similarity (close rows are strong evidence, distant rows weak evidence).\n"
+    "- The catalog definitions describe what each code means."
+)
+_FALLBACK_OUTPUT = (
+    "Answer with: reasoning (one or two sentences), code (one catalog code), and confidence "
+    "(your own certainty from 0 to 1 that the code is correct)."
+)
+
+
+def build_fallback_prompt(row_text, neighbours, definitions):
+    """Return (instructions, input_text) for one LLM fallback request.
+
+    `instructions` holds only static text (conventions and all catalog codes with their
+    definitions), so it is identical for every row of a run and can be served from the
+    provider's prompt cache. `input_text` holds the row and its top history neighbours."""
+    labels = {code: short for code, short, _ in CODES}
+    catalog = "\n".join(f"- {code} ({labels[code]}): {text}" for code, text in definitions.items())
+    instructions = f"{_FALLBACK_ROLE}\n\n{_FALLBACK_CONVENTIONS}\n\nCatalog:\n{catalog}\n\n{_FALLBACK_OUTPUT}"
+
+    top = sorted(neighbours, key=lambda m: m["score"], reverse=True)[:MAX_PROMPT_NEIGHBOURS]
+    if top:
+        lines = "\n".join(
+            f"- {m['mapped_code']} | {m['score']:.2f} | {' '.join(str(m['input']).split())}" for m in top
+        )
+        history = f"{NEIGHBOUR_HEADING}\n{lines}"
+    else:
+        history = "Most similar history rows: none found."
+    return instructions, f"Carrier event to map:\n{row_text}\n\n{history}"
+
+
 async def classify_single_row(async_client, row_text, candidates, hist_str, model_name, semaphore, health=None):
     async with semaphore:
         if health is not None and health.fatal:
