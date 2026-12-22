@@ -25,8 +25,9 @@ python scripts/offline_eval.py knn        # leave-one-out k-NN coverage/precisio
 python scripts/offline_eval.py keywords   # keyword-boost precision, unreachable keywords, BM25 label bias
 ```
 
-`knn` uses history vectors as queries (description-only template); production
-queries also carry status and reason code, so its numbers are upper bounds.
+`knn` uses history vectors as queries in the description-only template, the same
+template production k-NN queries with since 2.2.0. It does not model the exact
+history lookup, which decides verbatim descriptions before k-NN in production.
 
 
 ## validate_phase1.py
