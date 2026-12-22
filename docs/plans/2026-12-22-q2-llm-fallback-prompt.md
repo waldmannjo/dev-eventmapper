@@ -471,6 +471,10 @@ Expected: exit 0 each; `llm-failed` from connection errors ≤ 1% of LLM rows (e
 
 Run: `compare_validation_runs.py <baseline.csv> <a1.csv> --json <a1.json> [--cached-rate X]`, same for a2, then `<a1.csv> <a2.csv>`.
 
+**A0 result (2026-12-22):** 59.46% vs baseline 59.46%, 31/31 discordant rows (5.3% of LLM rows flip between identical runs), 0 `llm-failed`, $0.162. The noise floor of rule 1 is therefore 0 points, so rule 1 reduces to McNemar p < 0.05 against the baseline. Per-code run-to-run noise reaches 6 points on ~30-row codes (OFD −5.9), which matters for rule 4. Choosing the better of A1/A2 and then testing it at 0.05 makes the effective α about 0.10; report both arms' p-values.
+
+**Failure attribution for rule 2:** `--json` adds `arm_llm_errors` (connection / incomplete / other `LLM Error:` lines). Invalid-code failures print nothing, so they are `arm_llm_failed` minus the sum of `arm_llm_errors`.
+
 - [ ] **Step 4: Apply the acceptance rule from the spec** (better arm must: beat 59.5% by more than the noise floor with McNemar p < 0.05; 0 invalid-code `llm-failed`; cost ≤ $0.50; no code with ≥ 20 paired rows down > 10 points — check INF, WRN, ERR, WAD/UTD). Default set: the passing arm with higher accuracy; within the noise floor of each other → `catalog-no-keywords`.
 
 ---
@@ -483,7 +487,7 @@ Run: `compare_validation_runs.py <baseline.csv> <a1.csv> --json <a1.json> [--cac
 
 - [ ] **Step 1 (pass): set the default** to the winning set in both places; run `venv/bin/python -m pytest tests/ -q`; commit `feat: default the LLM fallback to the <set> definitions`.
 
-- [ ] **Step 1 (fail): revert the prompt change** — `git revert <Task 4 commit> <Task 3 commit>`; keep Tasks 1, 2, 5. Run the full suite.
+- [ ] **Step 1 (fail): drop the prompt change by hand, not by `git revert`.** Commit b2aadef (Task 4) also carries the mapper-side cached-token plumbing, so a plain revert would lose it (review finding, 2026-12-22). Restore the old prompt path in `classify_single_row` and the fallback block of `run_mapping_step4` (old signature, CE shortlist, `hist_str`, contrastive example, `json_object`) and remove `build_fallback_prompt` with its tests, but **keep** `_cached_input_tokens`, the `cached_input_tokens` usage key and its aggregation in `run_llm_batch_async`, `backend/code_definitions.py`, and `compare_validation_runs.py`. Remove the then-dead `llm_definition_set` key (`app.py`, mapper defaults) and `validate_phase1.py --definitions`, so no report records a set that was not used. Restore `tests/test_llm_score_context.py` from `main`. Run the full suite; commit as `revert:`-style `fix:` with the reason.
 
 - [ ] **Step 2: Real Step-4 run in the app** (pass case only): run Step 4 on `input_examples/TOF.pdf` with GPT-6 Luna via the `run` skill; confirm LLM rows map, nothing is `llm-failed`, the cost panel shows Step 4 without error. Costs cents.
 
