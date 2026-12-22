@@ -14,10 +14,17 @@ from backend import workflow
 from backend.mapper import HISTORY_FILE, CACHE_EMBEDDINGS, CACHE_DF, CACHE_META
 from backend.loader import MAX_TEXT_CHARS
 
-VERSION = "2.1.0"
+VERSION = "2.1.1"
 
 # Newest first. The top key must equal VERSION (tests/test_release.py).
 CHANGELOG = {
+    "2.1.1": [
+        "Download Mapping always writes exactly six columns, even when the input has more. Step 4 names the columns left out of the import file; they stay in the table and in Download with explanation. An input column named like an export column gets an (input) suffix.",
+        "Step 4 warns when history matching was unavailable or the LLM fallback failed for some rows, with the first error. A bad key, missing model access or exhausted quota stops the remaining LLM calls instead of failing every row.",
+        "A failed history load no longer switches off history matching for all users until a restart, and history matches follow edits to the history file and normalization rules.",
+        "History matches are flagged for review unless all five nearest neighbours agree.",
+        "Step 3 rejects AI transformations that would remove a required column, remove every row or leave a blank status code, and applies none of their changes.",
+    ],
     "2.1.0": [
         "GPT-6.1 Terra is available as an optional model for extraction and mapping.",
     ],
