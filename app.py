@@ -14,10 +14,13 @@ from backend import workflow
 from backend.mapper import HISTORY_FILE, CACHE_EMBEDDINGS, CACHE_DF, CACHE_META
 from backend.loader import MAX_TEXT_CHARS
 
-VERSION = "2.2.0"
+VERSION = "2.3.0"
 
 # Newest first. The top key must equal VERSION (tests/test_release.py).
 CHANGELOG = {
+    "2.3.0": [
+        "GPT-6 Luna is now the default model in every step, followed by GPT-6.1 Terra and GPT-6.2 Sol. Luna costs half of the previous default, GPT-5.4 nano, per input token and 60% less per output token. The GPT-5.x models stay selectable at the bottom of each model list, marked (outdated).",
+    ],
     "2.2.0": [
         "Step 4 takes the code straight from the mapping history when a description is already there with a single code: source history-exact, no review flag, no LLM call. On a 74-row test document, LLM calls dropped from 74 to 3 and review flags from 74 to 6.",
         "History matching (k-NN) compares the description the way the history stores it, so it decides rows again. The LLM's historical examples come from the same match.",
