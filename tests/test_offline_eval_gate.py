@@ -5,7 +5,8 @@ Opt-in: `pytest -m eval` (a plain `pytest tests/` reports these as skipped).
 Skips when the history cache in examples/ is missing or stale.
 
 Floors are the values measured on 2026-12-22 (10,978 supported history rows,
-k-NN 0.93 / k 5 / consensus 0.60) minus a small slack, not targets. A change that
+k-NN 0.93 / k 5 / consensus 0.60, single-copy exact matches reviewed) minus a
+small slack, not targets. A change that
 moves a metric past its floor must either be fixed or come with new floors and a
 note in docs/plans/2026-12-21-architecture-audit.md saying why.
 """
@@ -45,16 +46,18 @@ def keywords(offline_eval):
 PIPELINE_FLOORS = [
     ("seen", "decided_rate", 0.69, 0.708),
     ("seen", "exact_precision", 0.95, 0.961),
-    # Single-copy exact matches skip review (decision 2026-12-22); ~10% of them are wrong.
+    # Label consistency of 2-copy descriptions; these exact matches are reviewed.
     ("seen", "exact_single_copy_precision", 0.89, 0.901),
+    ("seen", "exact_unreviewed_precision", 0.975, 0.981),
     ("seen", "knn_unreviewed_precision", 0.98, 0.986),
-    ("seen", "unreviewed_precision", 0.965, 0.972),
+    ("seen", "unreviewed_rate", 0.51, 0.525),
+    ("seen", "unreviewed_precision", 0.975, 0.984),
     ("unseen", "decided_rate", 0.47, 0.491),
     ("unseen", "knn_precision", 0.905, 0.917),
     ("unseen", "knn_unreviewed_precision", 0.965, 0.973),
 ]
 PIPELINE_CEILINGS = [
-    ("seen", "unreviewed_error_rate", 0.020, 0.0175),
+    ("seen", "unreviewed_error_rate", 0.010, 0.0086),
     ("unseen", "unreviewed_error_rate", 0.012, 0.0097),
 ]
 

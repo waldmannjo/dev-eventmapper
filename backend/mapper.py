@@ -378,14 +378,18 @@ def find_contrastive_example(query_vec, df_hist, hist_vecs, top_candidate_code, 
 # CE_REVIEW_GAP is a guess from the existing prompt annotation, not measured.
 KNN_REVIEW_CONSENSUS = 1.0
 CE_REVIEW_GAP = 0.05
+# An exact history match skips review only with this many agreeing history copies.
+# Descriptions with exactly two copies carry two different codes ~10% of the time,
+# told apart only by the carrier's status/reason code (audit Q0, offline_eval.py pipeline).
+EXACT_REVIEW_MIN_COPIES = 2
 
 
-def _needs_review(source, confidence, candidates):
-    """Per-source review rule; raw confidence is not comparable across sources."""
-    # Decided 2026-12-22: an exact history match skips review even on a single
-    # history copy; revisit once single-copy precision can be measured (audit Q0).
+def _needs_review(source, confidence, candidates, history_copies=0):
+    """Per-source review rule; raw confidence is not comparable across sources.
+
+    history_copies: for history-exact, how many history rows carry the description."""
     if source == "history-exact":
-        return False
+        return history_copies < EXACT_REVIEW_MIN_COPIES
     if source == "history-knn":
         return confidence < KNN_REVIEW_CONSENSUS - 1e-9
     if source == "emb+ce":
@@ -912,8 +916,8 @@ def run_mapping_step4(client, df, model_name, threshold: float = 0.60, progress_
 
     
     df["needs_review"] = [
-        _needs_review(src, conf, cands)
-        for src, conf, cands in zip(df["source"], df["confidence"], top_candidates_list)
+        _needs_review(src, conf, cands, len(exact or ()))
+        for src, conf, cands, exact in zip(df["source"], df["confidence"], top_candidates_list, exact_matches)
     ]
 
     if progress_callback: progress_callback(1.0, "Done!")
