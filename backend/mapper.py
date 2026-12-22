@@ -211,11 +211,30 @@ def embed_history_rows(client, rows):
     return embed_texts(client, _history_texts(rows), batch_size=500)
 
 
+def _repair_mojibake(text):
+    """Undo UTF-8 text that was decoded as cp1252 or latin-1 ("Ã¼" -> "ü").
+
+    Correctly encoded non-ASCII text is not valid UTF-8 once re-encoded, so it
+    fails the round trip and is returned unchanged.
+    """
+    if not isinstance(text, str) or text.isascii():
+        return text
+    for encoding in ("cp1252", "latin-1"):
+        try:
+            return text.encode(encoding).decode("utf-8")
+        except UnicodeError:
+            continue
+    return text
+
+
 def _read_history_rows():
     df_hist = pd.read_excel(HISTORY_FILE)
     if not all(c in df_hist.columns for c in ("Description", "AEB Event Code")):
         return None
     df_hist = df_hist.dropna(subset=["Description", "AEB Event Code"])
+    # ~1% of the workbook's descriptions are mojibake (audit Q1b); the exact lookup
+    # and the history embeddings need the carrier's real wording.
+    df_hist = df_hist.assign(Description=df_hist["Description"].map(_repair_mojibake))
     return None if df_hist.empty else df_hist
 
 
