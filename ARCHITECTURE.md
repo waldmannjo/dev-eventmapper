@@ -64,7 +64,7 @@ Workflow state tracks analysis, extraction, and merge revisions. Changing a sour
 
 ### Model Selection (`MODEL_CONFIG` in `app.py`)
 
-The UI allows per-step model selection. Step 4 (mapping) is the most expensive due to batch embeddings. Use cheaper models (e.g., `gpt-5.4-nano`) for steps 1-2 when processing large documents.
+The UI allows per-step model selection. Step 4 (mapping) is the most expensive due to batch embeddings. The default for every step is `gpt-6-luna`, the cheapest model; `gpt-6.1-terra` and `gpt-6.2-sol` follow. Older GPT-5.x models stay selectable at the bottom of each list, labelled "(outdated)" (`MODEL_CONFIG[...]["outdated"]`).
 
 ### Mapper Settings (`MAPPER_CONFIG` in `app.py`)
 

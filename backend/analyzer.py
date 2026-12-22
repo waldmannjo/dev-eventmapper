@@ -29,7 +29,7 @@ def _validated_candidates(result):
     return result
 
 
-def analyze_structure_step1(client, text: str, model_name: str = "gpt-5.4-mini-2026-03-17", extra_instructions: str = ""):
+def analyze_structure_step1(client, text: str, model_name: str = "gpt-6-luna", extra_instructions: str = ""):
     system_prompt = "You are a data analysis expert. Reply exclusively with valid JSON."
 
     # Prepare synonym lists for the prompt

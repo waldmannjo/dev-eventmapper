@@ -100,15 +100,17 @@ st.set_page_config(page_title="Eventmapper", layout="wide")
 st.title("Eventmapper")
 
 # --- CONFIGURATION ---
-# Configuration of available models with description and cost
+# Configuration of available models with description and cost. Order matters: every
+# model selectbox uses index=0, so the first key is the default. Older generations
+# stay selectable at the bottom, marked outdated.
 MODEL_CONFIG = {
-    "gpt-5.4-nano-2026-03-17": {"desc": "Cheapest GPT-5.4-class model for simple, high-volume tasks", "cost": "Input: $0.2, Output: $1.25"},
-    "gpt-5.4-mini-2026-03-17": {"desc": "Strongest mini model for coding, computer use, and subagents", "cost": "Input: $0.75, Output: $4.5"},
-    "gpt-5.4-2026-03-05": {"desc": "Affordable model for coding and professional work", "cost": "Input: $2.5, Output: $15"},
-    "gpt-5.5-2026-04-23": {"desc": "Flagship model for coding and agentic tasks with configurable reasoning effort.", "cost": "Input: $5, Output: $30"},
     "gpt-6-luna": {"desc": "Efficient model for focused extraction and mapping tasks", "cost": "Input: $0.10, Output: $0.50"},
     "gpt-6.1-terra": {"desc": "Mid-priced model for extraction and mapping", "cost": "Input: $1, Output: $5"},
     "gpt-6.2-sol": {"desc": "General-purpose model for complex extraction and mapping", "cost": "Input: $2, Output: $10"},
+    "gpt-5.4-nano-2026-03-17": {"desc": "Cheapest GPT-5.4-class model for simple, high-volume tasks", "cost": "Input: $0.2, Output: $1.25", "outdated": True},
+    "gpt-5.4-mini-2026-03-17": {"desc": "Strongest mini model for coding, computer use, and subagents", "cost": "Input: $0.75, Output: $4.5", "outdated": True},
+    "gpt-5.4-2026-03-05": {"desc": "Affordable model for coding and professional work", "cost": "Input: $2.5, Output: $15", "outdated": True},
+    "gpt-5.5-2026-04-23": {"desc": "Flagship model for coding and agentic tasks with configurable reasoning effort.", "cost": "Input: $5, Output: $30", "outdated": True},
 }
 
 # Standard short-context uncached rates per 1M tokens. GPT-6 rates checked on 2026-12-21.
@@ -295,7 +297,8 @@ def format_model_option(model_key):
     info = MODEL_CONFIG.get(model_key, {})
     desc = info.get("desc", "")
     cost = info.get("cost", "")
-    return f"{model_key} | {desc} | {cost}"
+    label = f"{model_key} (outdated)" if info.get("outdated") else model_key
+    return f"{label} | {desc} | {cost}"
 
 # --- Sidebar ---
 with st.sidebar:

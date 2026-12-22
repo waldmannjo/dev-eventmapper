@@ -210,7 +210,51 @@ def test_run_mapping_step4_returns_tuple(mock_openai_client):
 def test_comparison_models_are_selectable_with_listed_rates(model, input_rate, output_rate):
     from app import MODEL_CONFIG, _make_usage
 
-    assert next(iter(MODEL_CONFIG)) == "gpt-5.4-nano-2026-03-17"
     assert model in MODEL_CONFIG
     assert _make_usage(1_000_000, 0, model)["cost_usd"] == pytest.approx(input_rate)
     assert _make_usage(0, 1_000_000, model)["cost_usd"] == pytest.approx(output_rate)
+
+
+# --- Model order: GPT-6 is the standard, older models are listed last as outdated ---
+
+GPT6_MODELS = ["gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol"]
+
+
+def test_gpt6_models_lead_the_model_list_with_luna_as_default():
+    # Every model selectbox uses index=0, so the first key is the default.
+    from app import MODEL_CONFIG
+
+    assert list(MODEL_CONFIG)[:3] == GPT6_MODELS
+
+
+def test_older_models_come_last_and_are_marked_outdated():
+    from app import MODEL_CONFIG, format_model_option
+
+    older = list(MODEL_CONFIG)[3:]
+    assert older
+    for model in older:
+        assert MODEL_CONFIG[model].get("outdated") is True
+        assert "outdated" in format_model_option(model)
+    for model in GPT6_MODELS:
+        assert not MODEL_CONFIG[model].get("outdated")
+        assert "outdated" not in format_model_option(model)
+
+
+def test_every_listed_model_has_a_price():
+    from app import MODEL_CONFIG, PRICING
+
+    assert set(MODEL_CONFIG) <= set(PRICING)
+
+
+@pytest.mark.parametrize("function", [
+    "backend.analyzer.analyze_structure_step1",
+    "backend.extractor.extract_data_step2",
+    "backend.merger.apply_ai_transformation",
+])
+def test_backend_default_model_is_gpt6_luna(function):
+    import importlib
+    import inspect
+
+    module_name, name = function.rsplit(".", 1)
+    func = getattr(importlib.import_module(module_name), name)
+    assert inspect.signature(func).parameters["model_name"].default == "gpt-6-luna"

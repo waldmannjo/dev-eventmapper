@@ -29,7 +29,7 @@ def test_ai_transform_appends_reason_with_default_without_executing_code():
 
     assert transformed["Statuscode"].tolist() == ["01A", "0200"]
     assert df["Statuscode"].tolist() == ["01", "02"]
-    assert usage == {"input_tokens": 11, "output_tokens": 7, "model": "gpt-5.4-mini-2026-03-17"}
+    assert usage == {"input_tokens": 11, "output_tokens": 7, "model": "gpt-6-luna"}
 
 
 @pytest.mark.parametrize(

@@ -172,7 +172,7 @@ Benefits are maintainability and measurability, not accuracy: Streamlit-free tes
 
 ## 6. Decisions only the owner can make
 
-1. **GPT-6 default** (C1): "always latest" vs today's deliberate opt-in. Recommend: one `validate_phase1` run with luna vs nano, then switch.
+1. ~~**GPT-6 default** (C1): "always latest" vs today's deliberate opt-in.~~ **Decided 2026-12-22:** gpt-6-luna is the default for every step, then terra and sol; GPT-5.x models stay selectable at the bottom, marked outdated. Order in `MODEL_CONFIG` (selectboxes use `index=0`), no `STEP_DEFAULTS` registry. The recommended `validate_phase1` luna-vs-nano parity run was not done.
 2. **Downstream contract for `confidence` and `source`:** they are columns of the headerless import. **Settled for `source` 2026-12-22:** the import only stores it and nothing downstream reads it, so new values such as `history-exact` are safe. Q3, a calibrated confidence or an "abstain" outcome change import *data* even with 6 columns — check with the import owner.
 3. **Code conventions** (Q4): catalog definitions vs historical labelling, per code.
 4. ~~**Extra columns** (I1): strip silently vs warn vs block.~~ **Decided 2026-12-22:** warn in Step 4 and keep the six-column file; nobody relies on a 7th column, so it is a `fix`.
