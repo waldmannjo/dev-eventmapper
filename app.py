@@ -166,9 +166,28 @@ def _final_mapping_filename(identcode) -> str:
 # Step-4 columns only shown in the UI and the explanation export; the plain export keeps its column set.
 EXPLANATION_COLUMNS = ["needs_review", "reasoning", "candidates", "knn_matches"]
 
+_DISPLAY_RENAME = {
+    "Statuscode": "Event code",
+    "Reasoncode": "Reason code",
+    "final_code": "AEB event code",
+    "Description": "Event description",
+}
+# The downstream import reads these six columns, headerless, in this order. Never change them.
+PLAIN_EXPORT_COLUMNS = ["Event code", "Reason code", "AEB event code", "Event description", "confidence", "source"]
+
+
+def _final_display_frame(df_final):
+    """Step-4 table for display and the explanation export: import columns first, extras kept."""
+    preferred = list(_DISPLAY_RENAME)
+    ordered = [c for c in preferred if c in df_final.columns] + [c for c in df_final.columns if c not in preferred]
+    return df_final[ordered].rename(columns=_DISPLAY_RENAME)
+
 
 def _plain_mapping_csv(df_display) -> bytes:
-    plain = df_display.drop(columns=[c for c in EXPLANATION_COLUMNS if c in df_display.columns])
+    missing = [c for c in PLAIN_EXPORT_COLUMNS if c not in df_display.columns]
+    if missing:
+        raise ValueError(f"The mapping cannot be exported for import: missing column(s) {', '.join(missing)}.")
+    plain = df_display[PLAIN_EXPORT_COLUMNS]
     return plain.to_csv(index=False, header=False, sep=";").encode("utf-8")
 
 
@@ -974,23 +993,16 @@ if st.session_state.current_step >= 4 and workflow.final_is_current(st.session_s
     st.divider()
     st.header("✅ Step 4: Final Mapping")
 
-    _display_rename = {
-        "Statuscode": "Event code",
-        "Reasoncode": "Reason code",
-        "final_code": "AEB event code",
-        "Description": "Event description",
-    }
-    _preferred_order = ["Statuscode", "Reasoncode", "final_code", "Description"]
-    _df_final = st.session_state.df_final
-    _ordered_cols = [c for c in _preferred_order if c in _df_final.columns] + [
-        c for c in _df_final.columns if c not in _preferred_order
-    ]
-    df_final_display = _df_final[_ordered_cols].rename(columns=_display_rename)
+    df_final_display = _final_display_frame(st.session_state.df_final)
 
     st.dataframe(df_final_display, width="stretch")
 
-    csv_data = _plain_mapping_csv(df_final_display)
-    st.download_button("💾 Download Mapping", csv_data, _final_mapping_filename(st.session_state.get("carrier_identcode")), "text/csv")
+    try:
+        csv_data = _plain_mapping_csv(df_final_display)
+    except ValueError as e:
+        st.error(str(e))
+    else:
+        st.download_button("💾 Download Mapping", csv_data, _final_mapping_filename(st.session_state.get("carrier_identcode")), "text/csv")
     st.download_button(
         "🔍 Download with explanation",
         _explanation_csv(df_final_display),

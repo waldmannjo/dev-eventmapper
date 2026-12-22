@@ -46,23 +46,42 @@ def test_explanation_filename_without_identcode():
     assert _explanation_mapping_filename(None) == "final_mapping_explained.csv"
 
 
-def test_step4_offers_both_downloads(real_streamlit):
+def _step4_app(real_streamlit, df_final):
     at = real_streamlit.from_file("app.py", default_timeout=60)
     state = {}
-    workflow.record_final(state, pd.DataFrame({
-        "Description": ["Package arrived at depot"], "final_code": ["ARR"],
-        "confidence": [0.9], "source": ["emb+ce"], "needs_review": [False],
-    }))
+    workflow.record_final(state, df_final)
     for key, value in state.items():
         at.session_state[key] = value
     at.run()
     at.sidebar.text_input[0].input("sk-dummy").run()
+    return at
+
+
+def _step4_result():
+    return pd.DataFrame({
+        "Statuscode": ["01"], "Reasoncode": [""],
+        "Description": ["Package arrived at depot"], "final_code": ["ARR"],
+        "confidence": [0.9], "source": ["emb+ce"], "needs_review": [False],
+    })
+
+
+def test_step4_offers_both_downloads(real_streamlit):
+    at = _step4_app(real_streamlit, _step4_result())
 
     assert not at.exception
     labels = [e.proto.label for e in at.get("download_button")]
     assert len(labels) == 2
     assert "Download Mapping" in labels[0]
     assert "Download with explanation" in labels[1]
+
+
+def test_step4_refuses_import_download_without_import_columns(real_streamlit):
+    at = _step4_app(real_streamlit, _step4_result().drop(columns=["Statuscode"]))
+
+    assert not at.exception
+    labels = [e.proto.label for e in at.get("download_button")]
+    assert labels == ["🔍 Download with explanation"]
+    assert any("cannot be exported" in e.value for e in at.error)
 
 
 def _parse(data, delimiter):
