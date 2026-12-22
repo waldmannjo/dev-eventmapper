@@ -646,7 +646,18 @@ def run_mapping_step4(client, df, model_name, threshold: float = 0.60, progress_
 
     knn_voting_k = cfg.get("knn_voting_k", 5)
     knn_consensus_threshold = cfg.get("knn_consensus_threshold", 0.60)
-    history_rankings = _rank_history_rows(q_vecs, hist_vecs, max(20, knn_voting_k), knn_threshold)
+    # History neighbours (k-NN vote, few-shot examples) come from a description-only
+    # query in the history's own template: the structured template kept every top-1
+    # cosine below knn_threshold (audit Q1). Rows without a description get no neighbours.
+    history_rankings = [None] * len(q_vecs)
+    if hist_vecs is not None and len(hist_vecs) > 0:
+        has_description = [pd.notna(d) and str(d).strip() != "" for d in df["Description"]]
+        described = df.loc[has_description]
+        if not described.empty:
+            desc_vecs, _embed_usage_descriptions = _embed_unique_queries(client, _history_texts(described))
+            total_embed_input += _embed_usage_descriptions["input_tokens"]
+            rankings = iter(_rank_history_rows(desc_vecs, hist_vecs, max(20, knn_voting_k), knn_threshold))
+            history_rankings = [next(rankings) if keep else None for keep in has_description]
 
     # Phase 1: k-NN check + collect CE pairs for non-kNN rows
     non_knn_rows = []
@@ -661,7 +672,7 @@ def run_mapping_step4(client, df, model_name, threshold: float = 0.60, progress_
 
         # --- A. k-NN Check (History) with top-5 weighted voting ---
         knn_match_found = False
-        if history_rankings is not None:
+        if history_rankings[i] is not None:
             hist_matches = _historical_matches(df_hist, history_rankings[i], knn_voting_k)
             if hist_matches and hist_matches[0]['score'] >= knn_threshold:
                 # Weighted voting: sum similarity scores per code
@@ -797,7 +808,7 @@ def run_mapping_step4(client, df, model_name, threshold: float = 0.60, progress_
                 candidates = [{"code": c[0], "desc": c[1], "score": 0.0} for c in CODES]
 
             # Few-Shot Context
-            neighbors = _historical_matches(df_hist, history_rankings[pos_idx], 20) if history_rankings is not None else []
+            neighbors = _historical_matches(df_hist, history_rankings[pos_idx], 20) if history_rankings[pos_idx] is not None else []
             hist_examples = neighbors[:3]
             
             hist_str = ""

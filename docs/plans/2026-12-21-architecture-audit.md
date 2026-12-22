@@ -12,7 +12,7 @@ Reproducible measurements: `scripts/offline_eval.py knn` (k-NN leave-one-out per
 
 **Resume here (end of session 2026-12-22):**
 - Branch `feat/q1-symmetric-knn` (from `main` @ d461b2c = v2.1.1), **not pushed**. It holds only docs commits that record the Q1 probe and the decisions below; no Q1 code exists yet.
-- First task: decide the `source` value for exact matches (see Open), then implement Q1 steps 1–2 test-first, then run acceptance step 3 in the app.
+- Q1 step 2 is implemented (see Next). **Do not open a PR or release it without step 1:** alone it moves "Doppelerfassung" from WRN to an accepted INF (probe below), which only the exact lookup fixes. First task: decide the `source` value for exact matches (see Open), then implement Q1 step 1 test-first, then run acceptance step 3 in the app.
 - Comparison data for acceptance: `input_examples/final_mapping_explained.csv` (the 74-row LLM run of 2026-12-22, explanation export) and its source document `input_examples/TOF.pdf`; both gitignored and local only, so keep them.
 - OpenAI key: the shell's `OPENAI_API_KEY` is rejected (401 invalid key); the key in the project's gitignored `.env` works.
 
@@ -47,7 +47,7 @@ Reproducible measurements: `scripts/offline_eval.py knn` (k-NN leave-one-out per
 
 **Next: Q1** on branch `feat/q1-symmetric-knn`:
 1. Exact-lookup tier before k-NN: the normalized description (same `normalize_input` as the history texts) found in the history with a single label → that label, new source value (e.g. `history-exact`). **Decided 2026-12-22:** an exact match skips review even with a single history copy (`needs_review=False`); a description with conflicting history labels is not an exact match and goes on to k-NN. Revisit once Q0 can measure single-copy precision. ⚠ A new `source` value reaches the import file (§6 decision 2).
-2. k-NN on a second, description-only query vector in the history template (no history cache rebuild); keep the structured vector for catalog similarity, BM25 and the cross-encoder. `knn_threshold` stays 0.93.
+2. k-NN on a second, description-only query vector in the history template (no history cache rebuild); keep the structured vector for catalog similarity, BM25 and the cross-encoder. `knn_threshold` stays 0.93. **Implemented 2026-12-22** (`tests/test_history_template_knn.py`): the description vector also supplies the LLM's few-shot history examples; rows with a blank description get no history neighbours; one extra embedding call per run, only when the history loaded. Acceptance (step 3) still open.
 3. Acceptance: re-run the same document → ~57 rows by exact lookup, ~9 by history-template k-NN, ~8 LLM calls; "Doppelerfassung" stays WRN; no code differs from the LLM run of 2026-12-22. Review flags: ~15 of 74 (7 non-unanimous k-NN, 8 LLM) instead of 74; 53 of the 57 exact rows rest on a single history copy.
 4. Recalibrating `knn_threshold` (and the consensus rule) is a follow-up gated on Q0.
 

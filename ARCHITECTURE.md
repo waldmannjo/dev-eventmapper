@@ -29,7 +29,7 @@ The `backend/` package contains the core logic, organized by workflow step:
 
 The mapper uses a multi-stage approach:
 
-1. **Historical k-NN Matching**: Direct lookup from 11k+ historical mappings (`examples/CES_Umschlüsselungseinträge_all.xlsx`). Threshold: 0.93 cosine similarity.
+1. **Historical k-NN Matching**: Direct lookup from 11k+ historical mappings (`examples/CES_Umschlüsselungseinträge_all.xlsx`). Threshold: 0.93 cosine similarity. The query is the description alone in the history's own template (`_history_texts`), so query and history vectors are comparable; status and reason codes go only into catalog similarity, BM25 and the cross-encoder. Rows without a description get no history neighbours.
 2. **Semantic Search**: OpenAI `text-embedding-3-large` embeddings (1024 dims) for similarity scoring
 3. **BM25 Lexical Scoring**: `rank-bm25` keyword matching, combined 70% embeddings + 30% BM25
 4. **Keyword Boost**: Extracts keywords from AEB code descriptions, boosts scores by 10% per match (capped at 50%)
