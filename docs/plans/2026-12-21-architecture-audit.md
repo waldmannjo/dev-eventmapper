@@ -13,7 +13,7 @@ Reproducible measurements: `scripts/offline_eval.py knn` (k-NN leave-one-out per
 **Resume here (end of session 2026-12-22):**
 - Branch `feat/q1-symmetric-knn` (from `main` @ d461b2c = v2.1.1), **not pushed**. It holds only docs commits that record the Q1 probe and the decisions below; no Q1 code exists yet.
 - First task: decide the `source` value for exact matches (see Open), then implement Q1 steps 1–2 test-first, then run acceptance step 3 in the app.
-- Comparison data for acceptance: `final_mapping_explained.csv` in the repo root (the 74-row LLM run of 2026-12-22, explanation export). It is untracked and not gitignored: don't commit it, don't delete it. The source document is `input_examples/TOF.pdf` (gitignored, local only).
+- Comparison data for acceptance: `input_examples/final_mapping_explained.csv` (the 74-row LLM run of 2026-12-22, explanation export) and its source document `input_examples/TOF.pdf`; both gitignored and local only, so keep them.
 - OpenAI key: the shell's `OPENAI_API_KEY` is rejected (401 invalid key); the key in the project's gitignored `.env` works.
 
 **Done: Tier 0 integrity fixes I1–I7**, merged in PR #37 (merge commit 5398cc8, live on Streamlit Cloud):
@@ -30,7 +30,7 @@ Reproducible measurements: `scripts/offline_eval.py knn` (k-NN leave-one-out per
 - Duplicate keys: event codes 7 and 8 appear twice (PDF pages 3 and 6) and reach the import file (Q7 verification flags).
 - The 16 rows without a verbatim history match carry LLM confidence 0.88–0.99 and deserve a domain review, e.g. "Schadensmeldung wegen Beschädigung an Kunde" → WRN, "Ware vernichtet" → UTD (Q4).
 
-**Q1 probe (2026-12-22, $0.0004, 2,942 embedding tokens).** The 74 rows of the run above (`final_mapping_explained.csv`), embedded in both templates against the cached history vectors; the production k-NN decision (top-1 ≥ 0.93, weighted 5-NN consensus ≥ 0.60) replayed offline. Top-1 cosine:
+**Q1 probe (2026-12-22, $0.0004, 2,942 embedding tokens).** The 74 rows of the run above (`input_examples/final_mapping_explained.csv`), embedded in both templates against the cached history vectors; the production k-NN decision (top-1 ≥ 0.93, weighted 5-NN consensus ≥ 0.60) replayed offline. Top-1 cosine:
 
 | Query template | min / median / max | ≥ 0.93 |
 |---|---|---|
