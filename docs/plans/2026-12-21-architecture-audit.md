@@ -11,8 +11,8 @@ Reproducible measurements: `scripts/offline_eval.py knn` (k-NN leave-one-out per
 ## Status 2026-12-22
 
 **Resume here (end of session 2026-12-22):**
-- Branch `feat/q1-symmetric-knn` (from `main` @ d461b2c = v2.1.1), **not pushed**. Q1 steps 1 and 2 are implemented and pass acceptance offline (see Next, step 3); steps 1 and 2 ship together.
-- Step 3 passed with the real LLM (see Next, step 3); Q1b (history encoding repair) is implemented on this branch. First task: PR and release.
+- Q1 (exact lookup + description-only k-NN) and Q1b (history encoding repair) are merged in PR #40 (merge commit 00ebe22) and released as 2.2.0 via the release PR from `release/2.2.0`. If the tag `v2.2.0` is missing on `main`, finish the release first: tag the merge, push the tag, `python scripts/release.py --publish`.
+- Next roadmap item, in §3 order: Q0 (free eval gate), then Q2 (LLM fallback prompt). Q1 removes the LLM path only for descriptions the history already knows; unknown carriers still go through k-NN dilution and the weak all-32-codes prompt.
 - Comparison data for acceptance: `input_examples/final_mapping_explained.csv` (the 74-row LLM run of 2026-12-22, explanation export) and its source document `input_examples/TOF.pdf`; both gitignored and local only, so keep them.
 - OpenAI key: the shell's `OPENAI_API_KEY` is rejected (401 invalid key); the key in the project's gitignored `.env` works.
 

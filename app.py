@@ -14,10 +14,15 @@ from backend import workflow
 from backend.mapper import HISTORY_FILE, CACHE_EMBEDDINGS, CACHE_DF, CACHE_META
 from backend.loader import MAX_TEXT_CHARS
 
-VERSION = "2.1.1"
+VERSION = "2.2.0"
 
 # Newest first. The top key must equal VERSION (tests/test_release.py).
 CHANGELOG = {
+    "2.2.0": [
+        "Step 4 takes the code straight from the mapping history when a description is already there with a single code: source history-exact, no review flag, no LLM call. On a 74-row test document, LLM calls dropped from 74 to 3 and review flags from 74 to 6.",
+        "History matching (k-NN) compares the description the way the history stores it, so it decides rows again. The LLM's historical examples come from the same match.",
+        "History descriptions with garbled umlauts and accents (e.g. \"AdressÃ¼berprÃ¼fung\") are repaired on load, so they match again. The first mapping run after the update re-embeds the history once.",
+    ],
     "2.1.1": [
         "Download Mapping always writes exactly six columns, even when the input has more. Step 4 names the columns left out of the import file; they stay in the table and in Download with explanation. An input column named like an export column gets an (input) suffix.",
         "Step 4 warns when history matching was unavailable or the LLM fallback failed for some rows, with the first error. A bad key, missing model access or exhausted quota stops the remaining LLM calls instead of failing every row.",
