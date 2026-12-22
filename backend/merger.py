@@ -251,7 +251,7 @@ def _check_still_mappable(before, after):
         raise TransformationError("The transformation would leave a blank status code; no changes were applied.")
 
 
-def apply_ai_transformation(client, df: pd.DataFrame, instruction: str, model_name: str = "gpt-5.4-mini-2026-03-17") -> tuple[pd.DataFrame, dict]:
+def apply_ai_transformation(client, df: pd.DataFrame, instruction: str, model_name: str = "gpt-6-luna") -> tuple[pd.DataFrame, dict]:
     """Ask the model for a validated JSON transformation plan, never executable code."""
     col_info = df.dtypes.to_string()
     sample_data = df.head(3).to_string()

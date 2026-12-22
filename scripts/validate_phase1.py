@@ -88,7 +88,7 @@ def main():
     parser.add_argument("--data", type=Path, default=Path(HISTORY_FILE), help="Labeled Excel workbook")
     parser.add_argument("--group-column", help="Carrier or document identity column. Defaults to normalized description groups.")
     parser.add_argument("--prepare-only", action="store_true", help="Check the split without calling a provider")
-    parser.add_argument("--model", default="gpt-5.4-nano-2026-03-17")
+    parser.add_argument("--model", default="gpt-6-luna")
     parser.add_argument("--threshold", type=float, default=0.60)
     parser.add_argument("--decisions", type=Path, help="Optional path for row-level decisions and expected codes")
     args = parser.parse_args()
