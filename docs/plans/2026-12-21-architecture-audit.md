@@ -11,7 +11,8 @@ Reproducible measurements: `scripts/offline_eval.py knn` (k-NN leave-one-out per
 ## Status 2026-12-22
 
 **Resume here (end of session 2026-12-22):**
-- Q1 (exact lookup + description-only k-NN) and Q1b (history encoding repair) are merged in PR #40 (merge commit 00ebe22) and released as 2.2.0 via the release PR from `release/2.2.0`. If the tag `v2.2.0` is missing on `main`, finish the release first: tag the merge, push the tag, `python scripts/release.py --publish`.
+- Q1 (exact lookup + description-only k-NN) and Q1b (history encoding repair) are merged in PR #40 and released as v2.2.0 (PR #41).
+- GPT-6 Luna is the default model for every step, then Terra and Sol; GPT-5.x stays selectable, marked outdated (§6 decision 1, PR #42), released as v2.3.0 (PR #43). Checked on TOF.pdf only; the `validate_phase1` luna-vs-nano parity run is still open and belongs with Q0.
 - Next roadmap item, in §3 order: Q0 (free eval gate), then Q2 (LLM fallback prompt). Q1 removes the LLM path only for descriptions the history already knows; unknown carriers still go through k-NN dilution and the weak all-32-codes prompt.
 - Comparison data for acceptance: `input_examples/final_mapping_explained.csv` (the 74-row LLM run of 2026-12-22, explanation export) and its source document `input_examples/TOF.pdf`; both gitignored and local only, so keep them.
 - OpenAI key: the shell's `OPENAI_API_KEY` is rejected (401 invalid key); the key in the project's gitignored `.env` works.

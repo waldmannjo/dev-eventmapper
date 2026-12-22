@@ -20,7 +20,7 @@ venv/bin/python -m pytest tests/ -q   # without an activated venv (bare `python`
 | File | What it does |
 |------|-------------|
 | `app.py` | Streamlit UI, `MODEL_CONFIG`, `MAPPER_CONFIG` |
-| `backend/mapper.py` | Hybrid mapping engine (k-NN -> BM25 -> Cross-Encoder -> LLM) |
+| `backend/mapper.py` | Hybrid mapping engine (exact history lookup -> k-NN -> BM25 -> Cross-Encoder -> LLM) |
 | `codes.py` | 32 AEB event codes with bilingual descriptions and keywords |
 | `examples/CES_...xlsx` | 11k+ historical mappings for k-NN matching |
 

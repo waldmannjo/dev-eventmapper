@@ -9,15 +9,16 @@
 - **Data Extraction (Step 2)**: Extracts raw data from selected sources using LLMs.
 - **Data Merging & Transformation (Step 3)**: Merges extracted data into a unified format and allows natural language-based data transformation (e.g., "Combine Status and Reason columns").
 - **AI Mapping (Step 4)**: Maps the processed codes to a target schema using a hybrid approach. This step is optimized for high accuracy through:
-    - **k-NN Classification**: Direct mapping from historical data (11k+ examples) for high-confidence matches.
+    - **Exact History Lookup**: A description found verbatim (after normalization) in the history (11k+ examples) with a single code takes that code.
+    - **k-NN Classification**: Similarity matching against the history, using the description alone, for high-confidence matches.
     - **Semantic Search**: Leveraging `text-embedding-3-large` for nuanced understanding.
     - **Cross-Encoder Re-Ranking**: Using multilingual models to verify and rank candidates.
-    - **LLM Fallback**: Using GPT-5.x models with retrieval-augmented context (Few-Shot) for edge cases.
+    - **LLM Fallback**: Using GPT-6 models (default `gpt-6-luna`) with retrieval-augmented context (Few-Shot) for edge cases.
 
 ## Tech Stack
 - **Frontend**: Streamlit
 - **Language**: Python 3.14+
-- **AI/ML**: OpenAI API (GPT-5.x, text-embedding-3-large), Sentence Transformers (Cross-Encoder), Scikit-learn.
+- **AI/ML**: OpenAI API (GPT-6 Luna/Terra/Sol, default `gpt-6-luna`; GPT-5.x still selectable, marked outdated; text-embedding-3-large), Sentence Transformers (Cross-Encoder), Scikit-learn.
 - **Data Handling**: Pandas, OpenPyXL, PyPDF.
 
 ## Architecture
@@ -29,7 +30,7 @@ The project follows a modular structure:
     - `extractor.py`: LLM-based data extraction from raw text.
     - `merger.py`: Data cleaning, merging, and transformation logic.
     - `mapper.py`: Semantic mapping logic implementing the "Quality 5" strategy:
-        1.  **History Utilization**: k-NN search on historical mappings for direct hits.
+        1.  **History Utilization**: exact description lookup, then k-NN search on historical mappings for direct hits.
         2.  **Model Upgrade**: Uses `text-embedding-3-large`.
         3.  **Advanced Re-Ranking**: Multilingual Cross-Encoder logic.
         4.  **Input Cleaning**: Pre-processing of raw status codes/texts.
