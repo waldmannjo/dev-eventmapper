@@ -3,7 +3,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
 import pytest
 import release
-from release import (APP, bump, changelog_draft, classify, gh_release_cmd, insert_release,
+from release import (APP, bump, changelog_draft, classify, drop_reverted, gh_release_cmd, insert_release,
                      read_app_release, release_notes)
 
 
@@ -110,3 +110,50 @@ def test_publish_exits_when_gh_fails(monkeypatch):
 def test_publish_rejects_apply_combination():
     with pytest.raises(SystemExit):
         release.main(["--publish", "--apply"])
+
+
+# --- Reverts: a commit and its revert in the same range cancel out ---------------
+# Commits are (hash, subject, body), newest first, as `git log` lists them.
+
+def _revert(sha, target, subject):
+    return (sha, f'Revert "{subject}"', f"This reverts commit {target}.\n")
+
+
+def test_commit_and_its_revert_cancel_out():
+    feature = ("a" * 40, "harden: flag rows", "")
+    kept = ("c" * 40, "docs: note", "")
+    commits = [_revert("b" * 40, "a" * 40, "harden: flag rows"), kept, feature]
+
+    remaining, cancelled = drop_reverted(commits)
+
+    assert remaining == [kept]
+    assert [c[1] for c in cancelled] == ['Revert "harden: flag rows"', "harden: flag rows"]
+    classified = [classify(s, b) for _, s, b in remaining]
+    assert max((c[0] for c in classified), key=release.LEVELS.index) == "none"
+    assert changelog_draft(classified) == []
+
+
+def test_revert_of_a_commit_before_the_range_still_counts():
+    revert = _revert("b" * 40, "f" * 40, "feat: old feature")
+    remaining, cancelled = drop_reverted([revert])
+
+    assert remaining == [revert] and cancelled == []
+    assert classify(revert[1], revert[2])[0] == "patch"
+
+
+def test_reverting_a_revert_keeps_the_original_commit():
+    feature = ("a" * 40, "feat: thing", "")
+    first = _revert("b" * 40, "a" * 40, "feat: thing")
+    second = ("c" * 40, 'Revert "Revert "feat: thing""', f"This reverts commit {'b' * 40}.\n")
+
+    remaining, cancelled = drop_reverted([second, first, feature])
+
+    assert remaining == [feature]
+    assert {c[0] for c in cancelled} == {"b" * 40, "c" * 40}
+
+
+def test_revert_matches_an_abbreviated_hash():
+    feature = ("abcdef1234" + "0" * 30, "fix: bug", "")
+    remaining, _ = drop_reverted([_revert("b" * 40, "abcdef1", "fix: bug"), feature])
+
+    assert remaining == []

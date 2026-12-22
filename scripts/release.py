@@ -7,6 +7,10 @@ Rule: the highest-ranked commit since the last `vX.Y.Z` tag decides the bump.
     fix, harden, ui, refactor, perf     -> patch  (also any non-conventional subject)
     docs, test, chore, ci, build, style -> no release
 
+A commit and its `git revert` ("This reverts commit <hash>.") in the same range
+cancel out: neither counts for the bump or the changelog. A revert of a commit
+from before the last tag is a real change and counts (as patch).
+
 Usage:
     python scripts/release.py              # dry run: show commits, bump and changelog draft
     python scripts/release.py --apply      # write VERSION + draft CHANGELOG entry into app.py
@@ -31,6 +35,7 @@ CHANGELOG_TYPES = {"feat", "fix", "harden", "ui", "perf"}
 _SUBJECT = re.compile(r"^(?P<type>[a-z]+)(?:\([^)]*\))?(?P<bang>!)?:\s*(?P<desc>.+)$")
 _VERSION_LINE = re.compile(r'^VERSION = "(\d+\.\d+\.\d+)"$', re.M)
 _PR_SUFFIX = re.compile(r"\s*\(#\d+\)$")
+_REVERTS = re.compile(r"^This reverts commit ([0-9a-f]{7,40})\b", re.M)
 
 
 def classify(subject, body=""):
@@ -46,6 +51,24 @@ def classify(subject, body=""):
     if ctype in NO_RELEASE_TYPES:
         return "none", ctype, desc
     return "patch", ctype, desc
+
+
+def drop_reverted(commits):
+    """Split (hash, subject, body) commits, newest first, into (remaining, cancelled).
+
+    A revert cancels its target when the target is in the list; a revert that is
+    itself reverted is cancelled first and no longer cancels its own target."""
+    cancelled_hashes = set()
+    for sha, _, body in commits:
+        if sha in cancelled_hashes:
+            continue
+        m = _REVERTS.search(body)
+        target = next((c[0] for c in commits if m and c[0].startswith(m[1]) and c[0] != sha), None)
+        if target:
+            cancelled_hashes.update({sha, target})
+    remaining = [c for c in commits if c[0] not in cancelled_hashes]
+    cancelled = [c for c in commits if c[0] in cancelled_hashes]
+    return remaining, cancelled
 
 
 def bump(version, level):
@@ -137,12 +160,12 @@ def last_tag():
 
 def commits_since(tag):
     rev = f"{tag}..HEAD" if tag else "HEAD"
-    raw = _git("log", rev, "--no-merges", "--format=%s%x1f%b%x1e")
+    raw = _git("log", rev, "--no-merges", "--format=%H%x1f%s%x1f%b%x1e")
     out = []
     for record in raw.split("\x1e"):
         if record.strip():
-            subject, _, body = record.strip("\n").partition("\x1f")
-            out.append((subject, body))
+            sha, subject, body = record.strip("\n").split("\x1f", 2)
+            out.append((sha, subject, body))
     return out
 
 
@@ -168,10 +191,13 @@ def main(argv=None):
     if tag and tag != f"v{current}":
         print(f"warning: app.py VERSION {current} does not match last tag {tag}", file=sys.stderr)
 
-    classified = [(*classify(s, b), s) for s, b in commits_since(tag)]
+    remaining, cancelled = drop_reverted(commits_since(tag))
+    classified = [(*classify(s, b), s) for _, s, b in remaining]
     print(f"Last release: {tag or '(no tag)'}  current VERSION: {current}\n")
     for level, _, _, subject in classified:
         print(f"  [{level:5}] {subject}")
+    for _, subject, _ in cancelled:
+        print(f"  [revrt] {subject}  (cancelled by a revert pair)")
     level = max((c[0] for c in classified), key=LEVELS.index, default="none")
 
     if args.set:
@@ -182,7 +208,7 @@ def main(argv=None):
         nxt = bump(current, level)
     print(f"\nBump: {'set' if args.set else level}  ->  {nxt}")
     if nxt == current:
-        print("Nothing to release (only docs/test/chore commits).")
+        print("Nothing to release (only docs/test/chore commits or reverted pairs).")
         return 0
 
     items = changelog_draft([c[:3] for c in classified]) or ["TODO: describe this release"]
