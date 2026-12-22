@@ -45,16 +45,20 @@ NEIGHBOURS = 20  # production ranks max(20, knn_voting_k) neighbours
 _MAPPER_DEFAULTS = {"knn_threshold": 0.93, "knn_voting_k": 5, "knn_consensus_threshold": 0.60}
 
 
-def production_knn_config(overrides=None):
-    """k-NN settings the app passes to run_mapping_step4: app.MAPPER_CONFIG over the mapper defaults.
+def app_mapper_config():
+    """app.MAPPER_CONFIG, the config the app passes to run_mapping_step4.
 
     Parsed from app.py rather than imported, so the Streamlit page does not run."""
     tree = ast.parse((REPO / "app.py").read_text(encoding="utf-8"))
-    app_config = next(
+    return next(
         ast.literal_eval(node.value) for node in tree.body
         if isinstance(node, ast.Assign) and any(getattr(t, "id", None) == "MAPPER_CONFIG" for t in node.targets)
     )
-    cfg = {**_MAPPER_DEFAULTS, **app_config}
+
+
+def production_knn_config(overrides=None):
+    """k-NN settings the app passes to run_mapping_step4: app.MAPPER_CONFIG over the mapper defaults."""
+    cfg = {**_MAPPER_DEFAULTS, **app_mapper_config()}
     knn = {"threshold": cfg["knn_threshold"], "k": cfg["knn_voting_k"], "consensus": cfg["knn_consensus_threshold"]}
     return {**knn, **{key: value for key, value in (overrides or {}).items() if value is not None}}
 

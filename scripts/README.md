@@ -44,25 +44,43 @@ missing or stale; the 4 keyword checks read the workbook and always run.
 
 ## validate_phase1.py
 
-Validates Phase 1 (Quick Wins) improvements against a held-out validation set.
-
-**Usage:**
+Runs the real mapper (`run_mapping_step4`, with `MAPPER_CONFIG` from `app.py`)
+on a holdout of the history and scores it against the history's codes. Use it
+for changes to the mapper itself, which the `offline_eval.py` replay does not
+cover. Without `--max-llm-rows 0`, every LLM row costs real money.
 
 ```bash
-export OPENAI_API_KEY="your-api-key"
-python scripts/validate_phase1.py
+export OPENAI_API_KEY="..."   # the key in .env; the shell's key is rejected
+python scripts/validate_phase1.py --prepare-only        # split only, no provider calls
+python scripts/validate_phase1.py --max-llm-rows 0      # free tiers through the real mapper, ~1 cent, ~15 min CPU
+python scripts/validate_phase1.py --decisions out.csv   # full run incl. LLM; row-level decisions to out.csv
 ```
 
 **What it does:**
 
-1. Loads historical data from `examples/CES_Umschlüsselungseinträge_all.xlsx`
-2. Splits into 80% train / 20% validation (stratified by code)
-3. Runs the improved mapping pipeline on validation set
-4. Computes accuracy and detailed metrics
-5. Saves results to `validation_results_phase1.csv`
+1. Reads the workbook (`--data`, default `examples/CES_Umschlüsselungseinträge_all.xlsx`),
+   repairs mojibake as the app does and drops rows without a supported code.
+2. Splits 80/20 with `GroupShuffleSplit` (seed 42) grouped by normalized description
+   (or by `--group-column`, e.g. a carrier column), then removes from the training
+   index every description that also occurs in the holdout. No holdout description
+   is in the index, so `history-exact` never fires: the run measures *new wording*,
+   like `offline_eval.py pipeline`'s *unseen* scenario, but on an 80% index.
+3. Takes embeddings from the history cache in `examples/` wherever the text matches
+   (the training index and the description-only k-NN queries). Only the structured
+   query template and the 32 catalog texts go to the API. `--no-cache`, or a missing
+   or stale cache, embeds everything.
+4. Maps the holdout with `run_mapping_step4` at `--threshold` (default 0.60, the app's
+   slider default) and `--model` (default `gpt-6-luna`). `--max-llm-rows N` caps
+   LLM rows. The rest get source `llm-deferred` and keep the embedding/cross-encoder
+   code.
+5. Prints a JSON report: accuracy, macro-F1, per-code precision/recall, review rate,
+   unreviewed-error rate (wrong codes without a review flag, per row, as in the gate),
+   per-source share/accuracy/unreviewed accuracy, top confusions, token usage and
+   how many embeddings came from the cache. `--decisions` writes the row-level
+   decisions with `expected_code`.
 
-**Success Criteria:**
-
-- Overall accuracy improvement: >=10%
-- High-confidence predictions: >=95% accuracy
-- Cost reduction: ~40% (from dimension reduction)
+There is no pass/fail threshold. Compare a change against a baseline run on the same
+split (the report includes the workbook hash). Baseline 2026-12-22 (`--max-llm-rows 0`,
+8,815 training / 2,163 holdout rows): `history-knn` decides 45.5% at 92.2%
+(unreviewed 98.2%), unreviewed-error rate 0.60%; the other 54.5% would go to the LLM.
+Most of the runtime is the cross-encoder on CPU.

@@ -136,11 +136,14 @@ pytest tests/test_integration_phase1.py -v -m integration
 # Inspect the evaluation split without provider calls
 python scripts/validate_phase1.py --prepare-only
 
-# Evaluate against the held-out rows (requires OPENAI_API_KEY)
+# Real mapper on the held-out rows, LLM off (requires OPENAI_API_KEY; ~15 min CPU, ~1 cent)
+python scripts/validate_phase1.py --max-llm-rows 0
+
+# Same, with LLM fallback (costs real tokens)
 python scripts/validate_phase1.py
 ```
 
-The bundled history workbook supports a normalized-description holdout. For carrier-level evaluation, pass a labeled workbook with explicit carrier identity using `--data workbook.xlsx --group-column Carrier`. The evaluator builds the retrieval index from the training split and removes normalized descriptions shared with the holdout from that index. Evaluation consumes provider tokens unless `--prepare-only` is set.
+The bundled history workbook supports a normalized-description holdout. For carrier-level evaluation, pass a labeled workbook with explicit carrier identity using `--data workbook.xlsx --group-column Carrier`. The evaluator builds the retrieval index from the training split and removes normalized descriptions shared with the holdout from that index. Embeddings come from the history cache where the text matches, so only the structured query template and the catalog are embedded; LLM rows are the real cost (`--max-llm-rows 0` defers them). Details: `scripts/README.md`.
 
 ### Debug Mode
 Sidebar -> "Test: Mapping direkt" allows direct CSV/Excel upload to skip to Step 3. Useful for iterating on mapping logic without re-running extraction.
