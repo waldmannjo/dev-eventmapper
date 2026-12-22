@@ -293,6 +293,18 @@ def _rank_history_rows(query_vectors, history_vectors, limit, knn_threshold, blo
     return neighbors
 
 
+def _exact_history_matches(df_hist):
+    """Normalized description -> its history rows, for descriptions with a single label."""
+    keys = [normalize_input(str(desc)) for desc in df_hist["Description"]]
+    groups = {}
+    for key, desc, code in zip(keys, df_hist["Description"], df_hist["AEB Event Code"]):
+        groups.setdefault(key, []).append({"input": desc, "mapped_code": code, "score": 1.0})
+    return {
+        key: rows for key, rows in groups.items()
+        if key and len({row["mapped_code"] for row in rows}) == 1
+    }
+
+
 def _historical_matches(df_hist, ranking, top_k):
     positions, scores = ranking
     return [
@@ -351,6 +363,10 @@ CE_REVIEW_GAP = 0.05
 
 def _needs_review(source, confidence, candidates):
     """Per-source review rule; raw confidence is not comparable across sources."""
+    # Decided 2026-12-22: an exact history match skips review even on a single
+    # history copy; revisit once single-copy precision can be measured (audit Q0).
+    if source == "history-exact":
+        return False
     if source == "history-knn":
         return confidence < KNN_REVIEW_CONSENSUS - 1e-9
     if source == "emb+ce":
@@ -649,15 +665,24 @@ def run_mapping_step4(client, df, model_name, threshold: float = 0.60, progress_
     # History neighbours (k-NN vote, few-shot examples) come from a description-only
     # query in the history's own template: the structured template kept every top-1
     # cosine below knn_threshold (audit Q1). Rows without a description get no neighbours.
+    # A description found verbatim in the history with a single label takes that
+    # label (history-exact) and is neither ranked nor sent to the LLM.
     history_rankings = [None] * len(q_vecs)
+    exact_matches = [None] * len(q_vecs)
     if hist_vecs is not None and len(hist_vecs) > 0:
-        has_description = [pd.notna(d) and str(d).strip() != "" for d in df["Description"]]
-        described = df.loc[has_description]
+        # Judge "blank" after normalization: a tracking-ID- or timestamp-only
+        # description normalizes to "" and would query the bare template.
+        keys = [normalize_input(str(d)) if pd.notna(d) else "" for d in df["Description"]]
+        has_description = [key != "" for key in keys]
+        exact_index = _exact_history_matches(df_hist)
+        exact_matches = [exact_index.get(key) if key else None for key in keys]
+        to_rank = [keep and exact is None for keep, exact in zip(has_description, exact_matches)]
+        described = df.loc[to_rank]
         if not described.empty:
             desc_vecs, _embed_usage_descriptions = _embed_unique_queries(client, _history_texts(described))
             total_embed_input += _embed_usage_descriptions["input_tokens"]
             rankings = iter(_rank_history_rows(desc_vecs, hist_vecs, max(20, knn_voting_k), knn_threshold))
-            history_rankings = [next(rankings) if keep else None for keep in has_description]
+            history_rankings = [next(rankings) if keep else None for keep in to_rank]
 
     # Phase 1: k-NN check + collect CE pairs for non-kNN rows
     non_knn_rows = []
@@ -669,6 +694,14 @@ def run_mapping_step4(client, df, model_name, threshold: float = 0.60, progress_
         if progress_callback:
             prog = 0.1 + (0.3 * (i / total_items))
             progress_callback(prog, f"Pre-filtering row {i+1}/{total_items}")
+
+        if exact_matches[i]:
+            pred_codes.append(exact_matches[i][0]["mapped_code"])
+            conf_scores.append(1.0)
+            sources.append("history-exact")
+            top_candidates_list.append([])
+            knn_matches_list[i] = _format_knn_matches(exact_matches[i][:knn_voting_k])
+            continue
 
         # --- A. k-NN Check (History) with top-5 weighted voting ---
         knn_match_found = False
@@ -779,7 +812,7 @@ def run_mapping_step4(client, df, model_name, threshold: float = 0.60, progress_
     df["reasoning"] = ""
     
     # 4. LLM Fallback (Async Batch Processing)
-    unsure_mask = (df["confidence"] < threshold) & (df["source"] != "history-knn")
+    unsure_mask = (df["confidence"] < threshold) & ~df["source"].isin(["history-knn", "history-exact"])
     unsure_indices = df.index[unsure_mask]
     if max_llm_rows is not None and len(unsure_indices) > max_llm_rows:
         prioritized = df.loc[unsure_indices, "confidence"].sort_values(kind="stable").index

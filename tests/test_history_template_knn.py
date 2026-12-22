@@ -12,6 +12,7 @@ import zlib
 from unittest.mock import AsyncMock, Mock, patch
 
 import numpy as np
+import pytest
 import pandas as pd
 
 import backend.mapper as mapper_module
@@ -152,3 +153,105 @@ def test_no_history_means_no_description_embedding():
     _, _, calls, _ = _run([DESCRIPTION], history=(None, None), hits=set())
 
     assert not any(_history_text(DESCRIPTION) in c for c in calls)
+
+
+# --- Q1 step 1: exact lookup before k-NN ------------------------------------
+# A description found verbatim (after normalize_input) in the history with a single
+# label takes that label: source "history-exact", confidence 1.0, no review, no LLM.
+# Conflicting history labels are not an exact match; the row goes on to k-NN.
+
+def _history_with(descriptions, codes):
+    """History rows with the given descriptions, all far from HIST_DIRECTION."""
+    df_hist, vecs = _history(codes, [0.0] * len(codes))
+    df_hist["Description"] = descriptions
+    return df_hist, vecs
+
+
+def test_exact_description_takes_the_history_label():
+    history = _history_with(["Zustellung erfolgt", "Ware beschädigt"], ["DEL", "WRN"])
+    df, _, _, _ = _run([DESCRIPTION], history=history, hits=set())
+
+    assert df.loc[0, "source"] == "history-exact"
+    assert df.loc[0, "final_code"] == "DEL"
+    assert df.loc[0, "confidence"] == 1.0
+    assert df.loc[0, "needs_review"] == False
+
+
+def test_exact_match_compares_normalized_descriptions():
+    history = _history_with(["Zustellung erfolgt"], ["DEL"])
+    df, _, _, _ = _run(["  ZUSTELLUNG Erfolgt "], history=history, hits=set())
+
+    assert df.loc[0, "source"] == "history-exact"
+
+
+def test_conflicting_history_labels_fall_through_to_knn():
+    history = _history_with(["Zustellung erfolgt"] * 2, ["DEL", "IOD"])
+    knn_history = _history(["IOD"] * 5, [1.0] * 5)
+    history = (pd.concat([history[0], knn_history[0]], ignore_index=True),
+               np.vstack([history[1], knn_history[1]]))
+    df, _, _, _ = _run([DESCRIPTION], history=history, hits={_history_text(DESCRIPTION)})
+
+    assert df.loc[0, "source"] == "history-knn"
+    assert df.loc[0, "final_code"] == "IOD"
+
+
+def test_exact_match_is_never_sent_to_the_llm():
+    # threshold above 1.0 sends every other row to the LLM
+    history = _history_with(["Zustellung erfolgt"], ["DEL"])
+    llm = AsyncMock(side_effect=TimeoutError("no llm"))
+    df, _, _, _ = _run([DESCRIPTION], history=history, hits=set(), llm_create=llm, threshold=1.01)
+
+    assert llm.call_count == 0
+    assert df.loc[0, "source"] == "history-exact"
+
+
+def test_exact_match_rows_are_not_embedded_for_knn():
+    history = _history_with(["Zustellung erfolgt"], ["DEL"])
+    _, _, calls, _ = _run([DESCRIPTION, "Ware beschädigt"], history=history, hits=set())
+
+    embedded = [t for c in calls for t in c]
+    assert _history_text(DESCRIPTION) not in embedded
+    assert _history_text("Ware beschädigt") in embedded
+
+
+def test_exact_match_lists_its_history_copies():
+    history = _history_with(["Zustellung erfolgt", "Zustellung erfolgt", "Ware beschädigt"],
+                            ["DEL", "DEL", "WRN"])
+    df, _, _, _ = _run([DESCRIPTION], history=history, hits=set())
+
+    assert df.loc[0, "knn_matches"] == "DEL 1.00 Zustellung erfolgt\nDEL 1.00 Zustellung erfolgt"
+
+
+def test_blank_description_never_matches_exactly():
+    history = _history_with([""], ["DEL"])
+    df, _, _, _ = _run([""], history=history, hits=set())
+
+    assert df.loc[0, "source"] != "history-exact"
+
+
+def test_description_that_normalizes_to_empty_gets_no_knn_decision():
+    # normalize_input strips tracking IDs and timestamps, so this description is
+    # empty after normalization and would query the bare template.
+    history = _history(["DEL"] * 5, [1.0] * 5)
+    df, _, calls, _ = _run(["1234567890AB"], history=history, hits={_history_text("")})
+
+    assert df.loc[0, "source"] != "history-knn"
+    assert _history_text("") not in [t for c in calls for t in c]
+
+
+@pytest.mark.parametrize("infer_string", [False, True])
+def test_mixed_rows_keep_their_own_history_decision(infer_string):
+    # Exact, k-NN, blank, NaN and unmatched rows in one frame: each row's history
+    # ranking must stay aligned with its own position.
+    exact_hist = _history_with(["Exakt eins", "Exakt zwei"], ["IOD", "WRN"])
+    knn_hist = _history(["DEL"] * 5, [1.0] * 5)
+    history = (pd.concat([exact_hist[0], knn_hist[0]], ignore_index=True),
+               np.vstack([exact_hist[1], knn_hist[1]]))
+    rows = ["", "Exakt eins", "Knn hit", np.nan, "Other", "exakt zwei", "Knn hit"]
+    with pd.option_context("future.infer_string", infer_string):
+        df, _, _, _ = _run(rows, history=history, hits={_history_text("Knn hit")})
+
+    assert df["source"].tolist()[1:3] + df["source"].tolist()[5:] == [
+        "history-exact", "history-knn", "history-exact", "history-knn"]
+    assert df["final_code"].tolist()[1:3] + df["final_code"].tolist()[5:] == ["IOD", "DEL", "WRN", "DEL"]
+    assert not set(df["source"].iloc[[0, 3, 4]]) & {"history-exact", "history-knn"}
