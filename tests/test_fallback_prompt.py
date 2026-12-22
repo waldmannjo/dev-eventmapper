@@ -125,3 +125,10 @@ def test_unknown_definition_set_fails_before_any_spend():
     with pytest.raises(ValueError, match="catalog-no-keywords"):
         run_mapping_step4(client, df, "gpt-6-luna", config={"llm_definition_set": "catlog"})
     client.embeddings.create.assert_not_called()
+
+
+def test_incomplete_response_logs_its_reason(capsys):
+    resp = _resp(ANSWER, cached=0, status="incomplete")
+    resp.incomplete_details = Mock(reason="max_output_tokens")
+    _classify(resp)
+    assert "LLM Error: incomplete response (max_output_tokens)" in capsys.readouterr().out

@@ -8,8 +8,9 @@ runs (same split, same free tiers); differing ones are counted.
     python scripts/compare_validation_runs.py BASELINE.csv ARM.csv [--json ARM.json] [--cached-rate USD_PER_M]
 
 --json reads the arm's validate_phase1.py report (stdout) and adds its Step-4 LLM
-tokens and cost at app.py's PRICING rates; cached input tokens are charged at
---cached-rate when given, otherwise at the full input rate.
+tokens and cost at app.py's PRICING rates (cached input tokens at --cached-rate when
+given, otherwise at the full input rate) and its `LLM Error:` lines by kind
+(connection, incomplete, other).
 """
 import argparse
 import ast
@@ -89,6 +90,22 @@ def _read_report(path):
     return json.loads(text[start:])
 
 
+def count_llm_errors(path):
+    """Count the mapper's `LLM Error:` lines in a validate_phase1.py stdout file, by kind.
+
+    An invented code never prints (strict schema; `_apply_llm_result` marks it
+    llm-failed silently), so llm-failed rows minus these lines are invalid answers."""
+    counts = {"connection": 0, "incomplete": 0, "other": 0}
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
+        if not line.startswith("LLM Error:"):
+            continue
+        message = line[len("LLM Error:"):].strip()
+        kind = ("connection" if message.startswith("Connection error")
+                else "incomplete" if message.startswith("incomplete response") else "other")
+        counts[kind] += 1
+    return counts
+
+
 def llm_cost(report, cached_rate=None):
     usage = (report.get("mapping_usage") or {}).get("step4_llm") or {}
     model = usage.get("model") or report.get("model")
@@ -116,6 +133,7 @@ def main(argv=None):
         parser.error(str(exc))
     if args.json:
         result["arm_llm_usage"] = llm_cost(_read_report(args.json), args.cached_rate)
+        result["arm_llm_errors"] = count_llm_errors(args.json)
     json.dump(result, sys.stdout, indent=2)
     print()
 

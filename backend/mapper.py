@@ -561,7 +561,8 @@ async def classify_single_row(async_client, row_text, neighbours, definitions, m
                 raw_usage["output_tokens"] = resp.usage.output_tokens
                 raw_usage["cached_input_tokens"] = _cached_input_tokens(resp.usage)
             if getattr(resp, "status", None) == "incomplete":
-                print("LLM Error: incomplete response")
+                reason = getattr(getattr(resp, "incomplete_details", None), "reason", None)
+                print(f"LLM Error: incomplete response ({reason or 'no reason given'})")
                 return None, raw_usage
             res = json.loads(resp.output_text)
             result = {

@@ -76,3 +76,12 @@ def test_llm_cost_charges_cached_tokens_at_the_given_rate(tmp_path):
     # gpt-6-luna: $0.10 in / $0.50 out per million (app.PRICING)
     assert full["cost_usd"] == pytest.approx(0.10 + 0.05)
     assert cheap["cost_usd"] == pytest.approx(0.04 + 0.006 + 0.05)
+
+
+def test_llm_errors_in_the_report_are_counted_by_kind(tmp_path):
+    from scripts.compare_validation_runs import count_llm_errors
+    path = tmp_path / "arm.json"
+    path.write_text("LLM Error: Connection error.\nLLM Error: Connection error.\n"
+                    "LLM Error: incomplete response (content_filter)\nLLM Error: Expecting value: line 1\n{}",
+                    encoding="utf-8")
+    assert count_llm_errors(path) == {"connection": 2, "incomplete": 1, "other": 1}
