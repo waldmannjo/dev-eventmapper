@@ -21,7 +21,7 @@ def test_carrier_holdout_removes_description_overlap_from_training_only():
     data = pd.DataFrame({
         "Carrier": ["a", "a", "b", "b", "c", "c"],
         "Description": ["Delivered", "Hub received", "DELIVERED", "In transit", "Delivered", "Picked up"],
-        "AEB Event Code": ["IOD", "HIN", "IOD", "TRA", "IOD", "PUP"],
+        "AEB Event Code": ["IOD", "HIN", "IOD", "ITR", "IOD", "PUP"],
     })
     train, validation = split_validation_data(data, group_column="Carrier", test_size=0.3)
     assert len(validation) == 2
