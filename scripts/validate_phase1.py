@@ -30,6 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from backend.mapper import (CACHE_DF, CACHE_EMBEDDINGS, EMB_DIMENSIONS, EMB_MODEL, HISTORY_FILE, _history_texts,
                             _repair_mojibake, embed_history_rows, normalize_input, run_mapping_step4)
 from codes import CODES
+from backend.code_definitions import DEFINITION_SETS
 from scripts.offline_eval import app_mapper_config, cache_problem
 
 _TRUTH = "AEB Event Code"
@@ -173,6 +174,8 @@ def main():
     parser.add_argument("--model", default="gpt-6-luna")
     parser.add_argument("--threshold", type=float, default=0.60, help="LLM threshold (the app's slider default)")
     parser.add_argument("--max-llm-rows", type=int, help="Cap LLM rows; the rest are 'llm-deferred'. 0 = no LLM calls.")
+    parser.add_argument("--definitions", choices=sorted(DEFINITION_SETS),
+                        help="LLM fallback definition set (overrides MAPPER_CONFIG's llm_definition_set)")
     parser.add_argument("--no-cache", action="store_true", help="Embed every text through the API")
     parser.add_argument("--decisions", type=Path, help="Optional CSV path for row-level decisions and expected codes")
     args = parser.parse_args()
@@ -192,6 +195,8 @@ def main():
     config = dict(app_mapper_config())
     if args.max_llm_rows is not None:
         config["max_llm_rows"] = args.max_llm_rows
+    if args.definitions is not None:
+        config["llm_definition_set"] = args.definitions
     metadata = {
         "workbook_sha256": hashlib.sha256(args.data.read_bytes()).hexdigest(),
         "group_column": args.group_column or "normalized description",
@@ -200,6 +205,7 @@ def main():
         "validation_rows": len(validation),
         "model": args.model,
         "llm_threshold": args.threshold,
+        "llm_definition_set": config.get("llm_definition_set", "catalog"),
         "mapper_config": config,
     }
     if args.prepare_only:

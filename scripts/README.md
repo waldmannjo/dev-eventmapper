@@ -73,6 +73,9 @@ python scripts/validate_phase1.py --decisions out.csv   # full run incl. LLM; ro
    slider default) and `--model` (default `gpt-6-luna`). `--max-llm-rows N` caps
    LLM rows. The rest get source `llm-deferred` and keep the embedding/cross-encoder
    code.
+   `--definitions NAME` picks the LLM fallback's definition set from
+   `backend/code_definitions.py` (`catalog`, `catalog-no-keywords`), overriding
+   `MAPPER_CONFIG`'s `llm_definition_set`; the report records the set used.
 5. Prints a JSON report: accuracy, macro-F1, per-code precision/recall, review rate,
    unreviewed-error rate (wrong codes without a review flag, per row, as in the gate),
    per-source share/accuracy/unreviewed accuracy, top confusions, token usage and
@@ -84,3 +87,20 @@ split (the report includes the workbook hash). Baseline 2026-12-22 (`--max-llm-r
 8,815 training / 2,163 holdout rows): `history-knn` decides 45.5% at 92.2%
 (unreviewed 98.2%), unreviewed-error rate 0.60%; the other 54.5% would go to the LLM.
 Most of the runtime is the cross-encoder on CPU.
+
+## compare_validation_runs.py
+
+Paired comparison of two `validate_phase1.py --decisions` files on the same split,
+e.g. a prompt change against a baseline. It scores both runs on the rows the
+*baseline* sent to the LLM (`llm-batch`/`llm-failed`), reports both accuracies, the
+discordant pairs with McNemar's exact p, per-code accuracy (codes with ≥ 20 rows),
+the arm's `llm-failed` count, and how many non-LLM rows differ (should be 0 on the
+same split). It refuses runs whose rows are not aligned.
+
+```bash
+python scripts/compare_validation_runs.py base.csv arm.csv --json arm.json --cached-rate 0.025
+```
+
+`--json` adds the arm's Step-4 LLM tokens (incl. cached) and cost at `app.py`'s
+`PRICING`; cached tokens are charged at `--cached-rate` (USD per million) if given,
+else at the full input rate.
