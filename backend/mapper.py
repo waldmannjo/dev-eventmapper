@@ -383,7 +383,9 @@ CE_REVIEW_GAP = 0.05
 def _needs_review(source, confidence, candidates):
     """Per-source review rule; raw confidence is not comparable across sources."""
     # Decided 2026-12-22: an exact history match skips review even on a single
-    # history copy; revisit once single-copy precision can be measured (audit Q0).
+    # history copy. Reviewing single-copy matches was tried and reverted: on TOF.pdf
+    # it flagged 69 of 72 rows, because a known carrier's re-import rests on one
+    # history copy per description (audit Q0).
     if source == "history-exact":
         return False
     if source == "history-knn":
