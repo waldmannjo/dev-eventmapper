@@ -42,7 +42,7 @@ Key optimizations:
 - **Embedding reuse**: Embed repeated query text once per run and reuse public catalog embeddings across Streamlit runs.
 - **Fallback request limit**: `max_llm_rows` in `MAPPER_CONFIG` is optional. When provided, the least confident rows receive fallback first, and remaining eligible rows are marked `llm-deferred` for review.
 - **Batched cross-encoder**: Shortlisted rows are reranked in bounded batches. An explicit `ce_max_pairs` setting keeps the older workload limit and marks retrieval-only results for review.
-- **Disk-cached historical embeddings**: `.npy` + `.pkl` files in `examples/` with hash-based invalidation, avoiding re-embedding 11k+ texts on cold start
+- **Disk-cached historical embeddings**: `.npy` + `.pkl` files in `examples/`, keyed by a content hash of the embedding model, dimensions, embedded texts and rows, so the cache rebuilds itself after a workbook, template or normalization change. A failed load is not cached: Step 4 runs without history for that run and warns
 - **Streamlit caching** (`@st.cache_resource`) as second-level in-memory cache on top of disk cache
 - Bilingual code definitions in `codes.py` with extensive keyword anchors
 
@@ -85,14 +85,9 @@ Passed from `app.py` to `run_mapping_step4(config=MAPPER_CONFIG)`. All threshold
 
 ## SSL/Proxy Workaround
 
-The application disables SSL verification globally at startup for corporate proxies:
+`backend/netcompat.py` disables TLS verification for corporate proxies. Importing `backend` applies it, so the app, the scripts and the tests all run with it. It makes `ssl.create_default_context` return unverified contexts, which the httpx clients of OpenAI and Hugging Face use. `tests/test_tls_workaround.py` checks both in a fresh interpreter, so a dependency bump that bypasses the patch fails the tests. `requests` (JSON URL input) builds its own context and keeps verifying.
 
-```python
-os.environ["HF_HUB_DISABLE_SSL_VERIFY"] = "1"
-os.environ["CURL_CA_BUNDLE"] = ""
-```
-
-This affects OpenAI API calls and Hugging Face model downloads. **Do not remove** unless testing in an environment with proper SSL certificates. The same workaround is mirrored in `tests/conftest.py`.
+**Do not remove** unless testing in an environment with proper SSL certificates.
 
 ### JSON URL input
 
