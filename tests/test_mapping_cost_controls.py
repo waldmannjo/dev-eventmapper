@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import numpy as np
 
+from backend.code_definitions import get_definitions
 from backend.mapper import _get_catalog_embeddings, classify_single_row
 
 
@@ -23,9 +24,11 @@ def test_catalog_embeddings_are_charged_once_for_same_definitions():
 
 
 def test_invalid_fallback_response_keeps_reported_token_usage():
-    response = Mock(output_text="invalid JSON", usage=Mock(input_tokens=42, output_tokens=7))
+    response = Mock(output_text="invalid JSON", status="completed",
+                    usage=Mock(input_tokens=42, output_tokens=7, input_tokens_details=None))
     client = Mock()
     client.responses.create = AsyncMock(return_value=response)
-    decision, usage = asyncio.run(classify_single_row(client, "input", [], "", "test", asyncio.Semaphore(1)))
+    decision, usage = asyncio.run(
+        classify_single_row(client, "input", [], get_definitions("catalog"), "test", asyncio.Semaphore(1)))
     assert decision is None
-    assert usage == {"input_tokens": 42, "output_tokens": 7, "model": "test"}
+    assert usage == {"input_tokens": 42, "output_tokens": 7, "cached_input_tokens": 0, "model": "test"}

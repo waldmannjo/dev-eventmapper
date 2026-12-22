@@ -132,18 +132,22 @@ def test_run_llm_batch_async_returns_tuple():
     from backend.mapper import run_llm_batch_async
     from codes import CODES
 
+    from backend.code_definitions import get_definitions
+
     mock_usage_obj = Mock()
     mock_usage_obj.input_tokens = 50
     mock_usage_obj.output_tokens = 10
+    mock_usage_obj.input_tokens_details = None
 
     mock_resp = Mock()
+    mock_resp.status = "completed"
     mock_resp.output_text = '{"code": "' + CODES[0][0] + '", "reasoning": "test"}'
     mock_resp.usage = mock_usage_obj
 
     async def fake_create(**kwargs):
         return mock_resp
 
-    tasks = [{"index": 0, "text": "test", "candidates": [], "hist_str": ""}]
+    tasks = [{"index": 0, "text": "test", "neighbours": []}]
 
     with patch("backend.mapper.AsyncOpenAI") as mock_async_cls:
         mock_async_client = Mock()
@@ -151,12 +155,13 @@ def test_run_llm_batch_async_returns_tuple():
         mock_async_cls.return_value = mock_async_client
 
         results, raw_usage = asyncio.run(
-            run_llm_batch_async("fake-key", tasks, "gpt-5.4-nano-2026-03-17")
+            run_llm_batch_async("fake-key", tasks, "gpt-5.4-nano-2026-03-17", get_definitions("catalog"))
         )
 
     assert len(results) == 1
     assert raw_usage["input_tokens"] == 50
     assert raw_usage["output_tokens"] == 10
+    assert raw_usage["cached_input_tokens"] == 0
     assert raw_usage["model"] == "gpt-5.4-nano-2026-03-17"
 
 

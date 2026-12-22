@@ -51,3 +51,77 @@ def test_neighbour_text_stays_on_one_line_and_intact():
 def test_no_fake_similarity_lines():
     instructions, text = build_fallback_prompt("r", [n("DEL", 0.9, "a")], DEFS)
     assert "similarity:" not in instructions + text
+
+
+# --- classify_single_row: strict schema, cached tokens, unusable answers -------------
+
+import asyncio
+import json
+from unittest.mock import AsyncMock, Mock
+
+import pandas as pd
+import pytest
+
+from backend.mapper import FALLBACK_RESPONSE_FORMAT, classify_single_row
+
+
+def _resp(payload, cached=None, status="completed"):
+    details = None if cached is None else Mock(cached_tokens=cached)
+    return Mock(output_text=json.dumps(payload), status=status,
+                usage=Mock(input_tokens=100, output_tokens=20, input_tokens_details=details))
+
+
+def _classify(resp):
+    client = Mock()
+    client.responses.create = AsyncMock(return_value=resp)
+    out = asyncio.run(classify_single_row(client, "row", [], DEFS, "gpt-6-luna", asyncio.Semaphore(1)))
+    return out, client.responses.create.call_args.kwargs
+
+
+ANSWER = {"reasoning": "r", "code": "DEL", "confidence": 0.9}
+
+
+def test_request_uses_strict_schema_with_all_32_codes_reasoning_first():
+    (result, _), kwargs = _classify(_resp(ANSWER, cached=0))
+    fmt = kwargs["text"]["format"]
+    assert fmt is FALLBACK_RESPONSE_FORMAT
+    assert fmt["type"] == "json_schema" and fmt["strict"] is True
+    assert fmt["schema"]["properties"]["code"]["enum"] == [c for c, _, _ in CODES]
+    assert list(fmt["schema"]["properties"]) == ["reasoning", "code", "confidence"]
+    assert fmt["schema"]["required"] == ["reasoning", "code", "confidence"]
+    assert fmt["schema"]["additionalProperties"] is False
+    instructions, text = build_fallback_prompt("row", [], DEFS)
+    assert kwargs["instructions"] == instructions and kwargs["input"] == text
+    assert result == {"code": "DEL", "confidence": 0.9, "reasoning": "r"}
+
+
+def test_cached_tokens_are_reported():
+    (_, usage), _ = _classify(_resp(ANSWER, cached=64))
+    assert usage == {"input_tokens": 100, "output_tokens": 20, "cached_input_tokens": 64, "model": "gpt-6-luna"}
+
+
+def test_missing_token_details_count_as_zero_cached():
+    (_, usage), _ = _classify(_resp(ANSWER))
+    assert usage["cached_input_tokens"] == 0
+
+
+def test_non_integer_cached_tokens_count_as_zero():
+    resp = _resp(ANSWER)
+    resp.usage = Mock(input_tokens=100, output_tokens=20)  # auto-attributes are Mocks
+    (_, usage), _ = _classify(resp)
+    assert usage["cached_input_tokens"] == 0
+
+
+def test_incomplete_response_is_no_decision():
+    (result, usage), _ = _classify(_resp(ANSWER, cached=0, status="incomplete"))
+    assert result is None
+    assert usage["input_tokens"] == 100
+
+
+def test_unknown_definition_set_fails_before_any_spend():
+    from backend.mapper import run_mapping_step4
+    client = Mock()
+    df = pd.DataFrame({"Statuscode": ["1"], "Reasoncode": [""], "Description": ["x"]})
+    with pytest.raises(ValueError, match="catalog-no-keywords"):
+        run_mapping_step4(client, df, "gpt-6-luna", config={"llm_definition_set": "catlog"})
+    client.embeddings.create.assert_not_called()

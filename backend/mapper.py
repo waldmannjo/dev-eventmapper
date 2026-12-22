@@ -20,6 +20,7 @@ import streamlit as st  # For model caching
 
 from codes import CODES
 from rank_bm25 import BM25Okapi
+from backend.code_definitions import get_definitions
 from backend.synonyms import CONTENT_NORMALIZATION
 
 # Konfiguration
@@ -516,51 +517,52 @@ def build_fallback_prompt(row_text, neighbours, definitions):
     return instructions, f"Carrier event to map:\n{row_text}\n\n{history}"
 
 
-async def classify_single_row(async_client, row_text, candidates, hist_str, model_name, semaphore, health=None):
+FALLBACK_RESPONSE_FORMAT = {
+    "type": "json_schema",
+    "name": "event_code_mapping",
+    "strict": True,
+    "schema": {
+        "type": "object",
+        # Order matters: structured output is generated in schema order, so the model
+        # writes its reasoning before it commits to a code.
+        "properties": {
+            "reasoning": {"type": "string"},
+            "code": {"type": "string", "enum": [code for code, _, _ in CODES]},
+            "confidence": {"type": "number", "description": "Your certainty from 0 to 1 that code is correct."},
+        },
+        "required": ["reasoning", "code", "confidence"],
+        "additionalProperties": False,
+    },
+}
+
+
+def _cached_input_tokens(usage):
+    """Cached prompt tokens reported by the Responses API; 0 when absent or not an int."""
+    cached = getattr(getattr(usage, "input_tokens_details", None), "cached_tokens", 0)
+    return cached if type(cached) is int else 0
+
+
+async def classify_single_row(async_client, row_text, neighbours, definitions, model_name, semaphore, health=None):
+    """One LLM fallback request for one row: returns (result or None, raw usage)."""
+    raw_usage = {"input_tokens": 0, "output_tokens": 0, "cached_input_tokens": 0, "model": model_name}
     async with semaphore:
         if health is not None and health.fatal:
-            return None, {"input_tokens": 0, "output_tokens": 0, "model": model_name}
-        cand_str = "\n".join([
-            f"- {c['code']} ({c['desc']}) — similarity: {c['score']:.0%}"
-            for c in candidates
-        ])
-        definitions = "\n".join(
-            f"- {candidate['code']}: {_CODE_DEFINITIONS[candidate['code']]}"
-            for candidate in candidates if candidate["code"] in _CODE_DEFINITIONS
-        ) if len(candidates) <= 3 else ""
-        if definitions:
-            cand_str += f"\n\nCatalog definitions:\n{definitions}"
-        if len(candidates) >= 2:
-            gap = candidates[0]['score'] - candidates[1]['score']
-            if gap < 0.05:
-                cand_str += f"\n\nNote: Top candidates are very close in score (gap: {gap:.1%}). Pay close attention to semantic differences."
-        
-        system_prompt = "You are a mapping expert. Select the most appropriate code from the suggestions. Use the historical examples as guidance for the mapping style."
-
-        user_prompt = f"""
-        Map this input to a standard code.
-
-        Input: "{row_text}"
-
-        Suggestions (based on similarity):
-        {cand_str}
-        {hist_str}
-
-        Respond in JSON format: {{ "code": "CODE", "confidence": 0.0-1.0, "reasoning": "Brief justification" }}
-        "confidence" is your own certainty that "code" is correct.
-        """
-        
-        raw_usage = {"input_tokens": 0, "output_tokens": 0, "model": model_name}
+            return None, raw_usage
+        instructions, input_text = build_fallback_prompt(row_text, neighbours, definitions)
         try:
             resp = await async_client.responses.create(
                 model=model_name,
-                instructions=system_prompt,
-                input=user_prompt,
-                text={"format": {"type": "json_object"}}
+                instructions=instructions,
+                input=input_text,
+                text={"format": FALLBACK_RESPONSE_FORMAT},
             )
             if resp.usage is not None:
                 raw_usage["input_tokens"] = resp.usage.input_tokens
                 raw_usage["output_tokens"] = resp.usage.output_tokens
+                raw_usage["cached_input_tokens"] = _cached_input_tokens(resp.usage)
+            if getattr(resp, "status", None) == "incomplete":
+                print("LLM Error: incomplete response")
+                return None, raw_usage
             res = json.loads(resp.output_text)
             result = {
                 "code": res.get("code"),
@@ -574,9 +576,10 @@ async def classify_single_row(async_client, row_text, candidates, hist_str, mode
                 health.record(e)
             return None, raw_usage
 
-async def run_llm_batch_async(api_key, tasks_data, model_name, progress_callback=None, health=None):
+async def run_llm_batch_async(api_key, tasks_data, model_name, definitions, progress_callback=None, health=None):
     """
-    tasks_data: List of dicts { 'index': int, 'text': str, 'candidates': list, 'hist_str': str }
+    tasks_data: List of dicts { 'index': int, 'text': str, 'neighbours': list }
+    definitions: code -> definition text, sent in every request's static prefix
     """
     import time as _time
     async_client = AsyncOpenAI(api_key=api_key, timeout=LLM_TIMEOUT_SECONDS, max_retries=LLM_MAX_RETRIES)
@@ -591,8 +594,8 @@ async def run_llm_batch_async(api_key, tasks_data, model_name, progress_callback
         result, raw_usage = await classify_single_row(
             async_client,
             item['text'],
-            item['candidates'],
-            item['hist_str'],
+            item['neighbours'],
+            definitions,
             model_name,
             semaphore,
             health,
@@ -622,6 +625,7 @@ async def run_llm_batch_async(api_key, tasks_data, model_name, progress_callback
     aggregated_usage = {
         "input_tokens": total_input,
         "output_tokens": total_output,
+        "cached_input_tokens": sum(u.get("cached_input_tokens", 0) for _, u in pair_results),
         "model": model_name,
     }
     return results, aggregated_usage
@@ -643,10 +647,13 @@ def run_mapping_step4(client, df, model_name, threshold: float = 0.60, progress_
         "top_k_prefilter": 10,
         "embedding_weight": 0.7,
         "bm25_weight": 0.3,
+        "llm_definition_set": "catalog",
     }
     if config:
         default_config.update(config)
     cfg = default_config
+    # Resolve before any embedding or LLM spend, so a typo fails the run up front.
+    llm_definitions = get_definitions(cfg["llm_definition_set"])
 
     max_llm_rows = cfg.get("max_llm_rows")
     if max_llm_rows is not None and (type(max_llm_rows) is not int or max_llm_rows < 0):
@@ -891,52 +898,21 @@ def run_mapping_step4(client, df, model_name, threshold: float = 0.60, progress_
     if total_unsure > 0:
         if progress_callback: progress_callback(0.7, f"Starting LLM batch processing for {total_unsure} rows...")
         
-        # Prepare data for batch processing
+        # Prepare data for batch processing: each row goes out alone with its top history
+        # neighbours; the catalog definitions form the static prompt prefix.
         tasks_data = []
-        for i, idx in enumerate(unsure_indices):
+        for idx in unsure_indices:
             pos_idx = df.index.get_loc(idx)
-            row_text = structured_inputs[pos_idx]
-            candidates = top_candidates_list[pos_idx]
+            ranking = history_rankings[pos_idx]
+            neighbours = _historical_matches(df_hist, ranking, MAX_PROMPT_NEIGHBOURS) if ranking is not None else []
+            tasks_data.append({"index": idx, "text": structured_inputs[pos_idx], "neighbours": neighbours})
 
-            # For unknown carriers the CE has no signal — pass all 32 codes so the LLM
-            # isn't forced to choose from a bad shortlist.
-            CE_NO_SIGNAL_THRESHOLD = 0.20
-            if not candidates or candidates[0]['score'] < CE_NO_SIGNAL_THRESHOLD:
-                candidates = [{"code": c[0], "desc": c[1], "score": 0.0} for c in CODES]
-
-            # Few-Shot Context
-            neighbors = _historical_matches(df_hist, history_rankings[pos_idx], 20) if history_rankings[pos_idx] is not None else []
-            hist_examples = neighbors[:3]
-            
-            hist_str = ""
-            if hist_examples:
-                hist_lines = [f"- Input '{ex['input']}' was mapped to '{ex['mapped_code']}'" for ex in hist_examples]
-                hist_str = "\nHistorical examples (for reference):\n" + "\n".join(hist_lines)
-
-            # Contrastive example: similar input mapped to a different code
-            top_candidate_code = candidates[0]['code'] if candidates and len(candidates) <= 3 else None
-            if top_candidate_code:
-                contrastive = next((neighbor for neighbor in neighbors if neighbor["mapped_code"] != top_candidate_code), None)
-                if contrastive:
-                    hist_str += (
-                        f"\n\nNote — similar input with different result:"
-                        f"\n- Input '{contrastive['input']}' was mapped to '{contrastive['mapped_code']}'"
-                        f" (NOT to {top_candidate_code})"
-                    )
-            
-            tasks_data.append({
-                'index': idx, # Store original DF index
-                'text': row_text,
-                'candidates': candidates,
-                'hist_str': hist_str
-            })
-            
         # Run Async Batch
         results = None
         try:
             # Extract API Key safely
             api_key = client.api_key
-            results, llm_usage = asyncio.run(run_llm_batch_async(api_key, tasks_data, model_name, progress_callback, health))
+            results, llm_usage = asyncio.run(run_llm_batch_async(api_key, tasks_data, model_name, llm_definitions, progress_callback, health))
         except Exception as e:
             print(f"Async Batch Error: {e}")
             health.record(e)
