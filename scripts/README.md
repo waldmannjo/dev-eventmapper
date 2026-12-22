@@ -15,6 +15,19 @@ python scripts/release.py --set 1.0.0  # explicit version
 python scripts/release.py --publish    # GitHub release for the pushed tag
 ```
 
+## offline_eval.py
+
+Free, offline diagnostics of the Step-4 signals; no OpenAI calls. Needs the
+history cache in `examples/` (built by the first Step-4 run in the app).
+
+```bash
+python scripts/offline_eval.py knn        # leave-one-out k-NN coverage/precision per threshold and consensus band
+python scripts/offline_eval.py keywords   # keyword-boost precision, unreachable keywords, BM25 label bias
+```
+
+`knn` uses history vectors as queries (description-only template); production
+queries also carry status and reason code, so its numbers are upper bounds.
+
 
 ## validate_phase1.py
 
