@@ -229,7 +229,26 @@ def _apply_transformation_plan(df, response_text):
     transformed = df.copy(deep=True)
     for operation in operations:
         transformed = _apply_operation(transformed, operation)
+    _check_still_mappable(df, transformed)
     return transformed
+
+
+_STANDARD_COLUMNS = ("Statuscode", "Reasoncode", "Description")
+
+
+def _blank_count(df):
+    return int(_text_values(df["Statuscode"]).str.strip().eq("").sum())
+
+
+def _check_still_mappable(before, after):
+    """Keep the merge invariants: standard columns stay, no new blank status codes, rows remain."""
+    for column in _STANDARD_COLUMNS:
+        if column in before.columns and column not in after.columns:
+            raise TransformationError(f"The transformation removes the required column '{column}'; no changes were applied.")
+    if len(before) and not len(after):
+        raise TransformationError("The transformation would remove every row; no changes were applied.")
+    if "Statuscode" in before.columns and _blank_count(after) > _blank_count(before):
+        raise TransformationError("The transformation would leave a blank status code; no changes were applied.")
 
 
 def apply_ai_transformation(client, df: pd.DataFrame, instruction: str, model_name: str = "gpt-5.4-mini-2026-03-17") -> tuple[pd.DataFrame, dict]:

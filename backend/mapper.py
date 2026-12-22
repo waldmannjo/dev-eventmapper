@@ -6,25 +6,13 @@ import hashlib
 import json
 import os
 import re
+from pathlib import Path
 from threading import Lock
 
 import numpy as np
 import pandas as pd
-from openai import AsyncOpenAI
-# Fix for corporate proxy SSL issues when downloading models
-os.environ["HF_HUB_DISABLE_SSL_VERIFY"] = "1"
-os.environ["REQUESTS_CA_BUNDLE"] = ""
-os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
-
-# Patch huggingface_hub session to disable SSL verification
-import huggingface_hub.utils._http as _hf_http
-_original_get_session = _hf_http.get_session
-def _patched_get_session():
-    session = _original_get_session()
-    session.verify = False
-    return session
-_hf_http.get_session = _patched_get_session
-
+from openai import AsyncOpenAI, AuthenticationError, NotFoundError, PermissionDeniedError, RateLimitError
+# TLS verification for model downloads is handled by backend/netcompat.py.
 from sklearn.metrics.pairwise import cosine_similarity
 from sklearn.preprocessing import normalize
 from sentence_transformers import CrossEncoder
@@ -39,7 +27,8 @@ EMB_MODEL = "text-embedding-3-large" # Konsistent bleiben
 EMB_DIMENSIONS = 1024  # Reduced from 3072 for cost savings (67% reduction)
 # LOW_CONF_THRESHOLD = 0.60
 CROSS_ENCODER_MODEL_NAME = "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"
-HISTORY_FILE = "examples/CES_Umschlüsselungseinträge_all.xlsx"
+# Anchored to the repo so the history loads regardless of the working directory.
+HISTORY_FILE = str(Path(__file__).resolve().parent.parent / "examples" / "CES_Umschlüsselungseinträge_all.xlsx")
 _CODE_DEFINITIONS = {code: details for code, _, details in CODES}
 
 def sigmoid(x):
@@ -203,74 +192,79 @@ CACHE_EMBEDDINGS = os.path.join(CACHE_DIR, "history_embeddings.npy")
 CACHE_DF = os.path.join(CACHE_DIR, "history_df.pkl")
 CACHE_META = os.path.join(CACHE_DIR, "history_cache_meta.json")
 
-def _compute_history_cache_hash():
-    """Compute a version hash from EMB_DIMENSIONS, EMB_MODEL, and history file stats."""
-    if not os.path.exists(HISTORY_FILE):
-        return None
-    stat = os.stat(HISTORY_FILE)
-    # HIST_FORMAT_VERSION must be bumped whenever the history embedding format changes
-    HIST_FORMAT_VERSION = "v2-carrier-prefix"
-    key = f"{EMB_MODEL}:{EMB_DIMENSIONS}:{HIST_FORMAT_VERSION}:{stat.st_mtime}:{stat.st_size}"
-    return hashlib.sha256(key.encode()).hexdigest()
+def _history_texts(rows):
+    # NOTE: the cache key hashes these texts, so a template or normalization change rebuilds the cache.
+    return [f"Carrier shipment event: Description: {normalize_input(str(desc))}" for desc in rows["Description"]]
+
+
+def _compute_history_cache_hash(df_hist, texts):
+    """Key the disk cache on what is cached: model, dimensions, embedded texts and the rows (labels)."""
+    digest = hashlib.sha256(f"{EMB_MODEL}:{EMB_DIMENSIONS}\n".encode())
+    for text in texts:
+        digest.update(text.encode("utf-8") + b"\0")
+    digest.update(pd.util.hash_pandas_object(df_hist, index=True).to_numpy().tobytes())
+    return digest.hexdigest()
+
 
 def embed_history_rows(client, rows):
     """Use the production history prompt for an explicitly selected set of rows."""
-    texts = [
-        f"Carrier shipment event: Description: {normalize_input(str(desc))}"
-        for desc in rows["Description"]
-    ]
-    return embed_texts(client, texts, batch_size=500)
+    return embed_texts(client, _history_texts(rows), batch_size=500)
+
+
+def _read_history_rows():
+    df_hist = pd.read_excel(HISTORY_FILE)
+    if not all(c in df_hist.columns for c in ("Description", "AEB Event Code")):
+        return None
+    df_hist = df_hist.dropna(subset=["Description", "AEB Event Code"])
+    return None if df_hist.empty else df_hist
+
+
+def _write_atomically(path, write):
+    tmp = f"{path}.tmp"
+    with open(tmp, "wb") as f:
+        write(f)
+    os.replace(tmp, path)
 
 
 @st.cache_resource
 def load_history_examples(_client, _record_usage=None):
     """Loads historical mappings and computes their embeddings once.
-    Uses a disk cache (.npy + .pkl) to avoid re-embedding 11k+ texts on cold start."""
+    Uses a disk cache (.npy + meta) to avoid re-embedding 11k+ texts on cold start;
+    the cache is valid while its content hash matches the workbook and the embedding text.
+
+    Errors propagate: st.cache_resource does not cache exceptions, so a failed
+    load (e.g. a rate-limited embedding call) is retried on the next run instead
+    of disabling history for every session until a restart."""
     if not os.path.exists(HISTORY_FILE):
         return None, None
 
-    try:
-        current_hash = _compute_history_cache_hash()
-
-        # Try loading from disk cache
-        if (os.path.exists(CACHE_EMBEDDINGS) and os.path.exists(CACHE_DF)
-                and os.path.exists(CACHE_META)):
-            with open(CACHE_META, "r") as f:
-                meta = json.load(f)
-            if meta.get("hash") == current_hash:
-                hist_vecs = np.load(CACHE_EMBEDDINGS)
-                df_hist = pd.read_pickle(CACHE_DF)
-                if not df_hist.empty and len(hist_vecs) == len(df_hist):
-                    return df_hist, hist_vecs
-
-        # Cache miss — compute from scratch
-        df_hist = pd.read_excel(HISTORY_FILE)
-        req_cols = ['Description', 'AEB Event Code']
-        if not all(c in df_hist.columns for c in req_cols):
-            return None, None
-
-        df_hist = df_hist.dropna(subset=['Description', 'AEB Event Code'])
-
-        if df_hist.empty:
-            return None, None
-
-        hist_vecs, usage = embed_history_rows(_client, df_hist)
-        if _record_usage is not None:
-            _record_usage(usage)
-
-        # Save to disk cache
-        try:
-            np.save(CACHE_EMBEDDINGS, hist_vecs)
-            df_hist.to_pickle(CACHE_DF)
-            with open(CACHE_META, "w") as f:
-                json.dump({"hash": current_hash}, f)
-        except Exception as e:
-            print(f"Cache save warning: {e}")
-
-        return df_hist, hist_vecs
-    except Exception as e:
-        print(f"History Loading Error: {e}")
+    df_hist = _read_history_rows()
+    if df_hist is None:
         return None, None
+    texts = _history_texts(df_hist)
+    current_hash = _compute_history_cache_hash(df_hist, texts)
+
+    if os.path.exists(CACHE_EMBEDDINGS) and os.path.exists(CACHE_META):
+        with open(CACHE_META, "r") as f:
+            meta = json.load(f)
+        if meta.get("hash") == current_hash:
+            hist_vecs = np.load(CACHE_EMBEDDINGS, allow_pickle=False)
+            if len(hist_vecs) == len(df_hist):
+                return df_hist, hist_vecs
+
+    hist_vecs, usage = embed_texts(_client, texts, batch_size=500)
+    if _record_usage is not None:
+        _record_usage(usage)
+
+    # Meta last: an interrupted write leaves no meta that matches partial files.
+    try:
+        _write_atomically(CACHE_EMBEDDINGS, lambda f: np.save(f, hist_vecs))
+        _write_atomically(CACHE_DF, df_hist.to_pickle)  # read by scripts/offline_eval.py
+        _write_atomically(CACHE_META, lambda f: f.write(json.dumps({"hash": current_hash, "rows": len(df_hist)}).encode()))
+    except Exception as e:
+        print(f"Cache save warning: {e}")
+
+    return df_hist, hist_vecs
 
 def _rank_history_rows(query_vectors, history_vectors, limit, knn_threshold, block_size=128):
     """Search in bounded blocks and keep only the neighbors needed by callers."""
@@ -347,16 +341,18 @@ def find_contrastive_example(query_vec, df_hist, hist_vecs, top_candidate_code, 
     return None
 
 
-# needs_review thresholds (plan change 3). Guesses taken from the existing prompt
-# annotation, not measured.
-KNN_REVIEW_CONSENSUS = 0.80
+# needs_review thresholds (plan change 3). A k-NN match skips review only when all
+# neighbours agree: offline leave-one-out on unseen descriptions (scripts/offline_eval.py knn)
+# measured 3-of-5 votes at ~74% and 4-of-5 at ~80% precision, unanimous at ~97%.
+# CE_REVIEW_GAP is a guess from the existing prompt annotation, not measured.
+KNN_REVIEW_CONSENSUS = 1.0
 CE_REVIEW_GAP = 0.05
 
 
 def _needs_review(source, confidence, candidates):
     """Per-source review rule; raw confidence is not comparable across sources."""
     if source == "history-knn":
-        return confidence < KNN_REVIEW_CONSENSUS
+        return confidence < KNN_REVIEW_CONSENSUS - 1e-9
     if source == "emb+ce":
         return len(candidates) > 1 and candidates[0]["score"] - candidates[1]["score"] < CE_REVIEW_GAP
     # "llm-batch": LLM self-reported confidence does not separate good from bad
@@ -407,8 +403,43 @@ def _parse_llm_confidence(value):
         return None
     return float(value)
 
-async def classify_single_row(async_client, row_text, candidates, hist_str, model_name, semaphore):
+# Per-request timeout (seconds) for the LLM fallback; the SDK default read timeout is 600 s.
+LLM_TIMEOUT_SECONDS = 90.0
+LLM_MAX_RETRIES = 3
+
+
+class LLMRunHealth:
+    """Failures seen by one Step-4 fallback run. A fatal error stops calls that have not started."""
+
+    def __init__(self):
+        self.fatal = None
+        self.first_error = None
+
+    @staticmethod
+    def is_fatal(error):
+        """Errors that every remaining call would hit too: bad key, no access, unknown model, no quota."""
+        if isinstance(error, (AuthenticationError, PermissionDeniedError, NotFoundError)):
+            return True
+        return isinstance(error, RateLimitError) and (
+            getattr(error, "code", None) == "insufficient_quota" or "insufficient_quota" in str(error)
+        )
+
+    def record(self, error):
+        message = f"{type(error).__name__}: {error}"
+        if self.first_error is None:
+            self.first_error = message
+        if self.fatal is None and self.is_fatal(error):
+            self.fatal = message
+
+    @property
+    def error(self):
+        return self.fatal or self.first_error
+
+
+async def classify_single_row(async_client, row_text, candidates, hist_str, model_name, semaphore, health=None):
     async with semaphore:
+        if health is not None and health.fatal:
+            return None, {"input_tokens": 0, "output_tokens": 0, "model": model_name}
         cand_str = "\n".join([
             f"- {c['code']} ({c['desc']}) — similarity: {c['score']:.0%}"
             for c in candidates
@@ -459,14 +490,16 @@ async def classify_single_row(async_client, row_text, candidates, hist_str, mode
             return result, raw_usage
         except Exception as e:
             print(f"LLM Error: {e}")
+            if health is not None:
+                health.record(e)
             return None, raw_usage
 
-async def run_llm_batch_async(api_key, tasks_data, model_name, progress_callback=None):
+async def run_llm_batch_async(api_key, tasks_data, model_name, progress_callback=None, health=None):
     """
     tasks_data: List of dicts { 'index': int, 'text': str, 'candidates': list, 'hist_str': str }
     """
     import time as _time
-    async_client = AsyncOpenAI(api_key=api_key)
+    async_client = AsyncOpenAI(api_key=api_key, timeout=LLM_TIMEOUT_SECONDS, max_retries=LLM_MAX_RETRIES)
     semaphore = asyncio.Semaphore(15) # Max 15 concurrent requests
 
     total = len(tasks_data)
@@ -481,7 +514,8 @@ async def run_llm_batch_async(api_key, tasks_data, model_name, progress_callback
             item['candidates'],
             item['hist_str'],
             model_name,
-            semaphore
+            semaphore,
+            health,
         )
         completed += 1
         if progress_callback:
@@ -549,7 +583,16 @@ def run_mapping_step4(client, df, model_name, threshold: float = 0.60, progress_
 
     # Ressourcen laden
     history_usage = []
-    df_hist, hist_vecs = load_history_examples(client, history_usage.append) if history is None else history
+    history_error = None
+    if history is None:
+        try:
+            df_hist, hist_vecs = load_history_examples(client, history_usage.append)
+        except Exception as e:
+            print(f"History Loading Error: {e}")
+            df_hist, hist_vecs = None, None
+            history_error = f"{type(e).__name__}: {e}"
+    else:
+        df_hist, hist_vecs = history
     if df_hist is not None and hist_vecs is not None:
         supported = df_hist["AEB Event Code"].isin(_CODE_DEFINITIONS)
         if not supported.all():
@@ -736,6 +779,7 @@ def run_mapping_step4(client, df, model_name, threshold: float = 0.60, progress_
     total_unsure = len(unsure_indices)
 
     llm_usage = None
+    health = LLMRunHealth()
     if total_unsure > 0:
         if progress_callback: progress_callback(0.7, f"Starting LLM batch processing for {total_unsure} rows...")
         
@@ -784,9 +828,10 @@ def run_mapping_step4(client, df, model_name, threshold: float = 0.60, progress_
         try:
             # Extract API Key safely
             api_key = client.api_key
-            results, llm_usage = asyncio.run(run_llm_batch_async(api_key, tasks_data, model_name, progress_callback))
+            results, llm_usage = asyncio.run(run_llm_batch_async(api_key, tasks_data, model_name, progress_callback, health))
         except Exception as e:
             print(f"Async Batch Error: {e}")
+            health.record(e)
             df.loc[unsure_indices, "source"] = "llm-failed"
 
         # Process Results: one row per guard, so a bad result fails only its own row
@@ -816,6 +861,13 @@ def run_mapping_step4(client, df, model_name, threshold: float = 0.60, progress_
             "model": EMB_MODEL,
         },
         "step4_llm": llm_usage,
+    }
+    df.attrs["mapping_report"] = {
+        "history_rows": 0 if df_hist is None or hist_vecs is None else len(df_hist),
+        "history_error": history_error,
+        "llm_rows": total_unsure,
+        "llm_failed": int((df.loc[unsure_indices, "source"] == "llm-failed").sum()),
+        "llm_error": health.error,
     }
     df.index = original_index
     return df, step4_usage

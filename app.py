@@ -2,26 +2,9 @@ import os
 import re
 from dotenv import load_dotenv
 load_dotenv()
-# GLOBAL FIX: Disable SSL Verify for Corporate Proxy / Self-Signed Certs
-os.environ["HF_HUB_DISABLE_SSL_VERIFY"] = "1"
-os.environ["CURL_CA_BUNDLE"] = ""
-os.environ["REQUESTS_CA_BUNDLE"] = ""
-os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
-os.environ["HF_HUB_DISABLE_IMPLICIT_TOKEN"] = "1"
-
-import ssl
-# Patch default SSL context to skip verification (corporate proxy)
-_original_create_default_context = ssl.create_default_context
-def _no_verify_ssl_context(*args, **kwargs):
-    ctx = _original_create_default_context(*args, **kwargs)
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
-    return ctx
-ssl.create_default_context = _no_verify_ssl_context
-
-import requests
-from requests.packages.urllib3.exceptions import InsecureRequestWarning
-requests.packages.urllib3.disable_warnings(InsecureRequestWarning)
+# Corporate proxy: TLS verification off before any HTTP client exists (backend/netcompat.py).
+from backend.netcompat import apply_corporate_tls_workaround
+apply_corporate_tls_workaround()
 
 import streamlit as st
 import pandas as pd
@@ -166,9 +149,63 @@ def _final_mapping_filename(identcode) -> str:
 # Step-4 columns only shown in the UI and the explanation export; the plain export keeps its column set.
 EXPLANATION_COLUMNS = ["needs_review", "reasoning", "candidates", "knn_matches"]
 
+_DISPLAY_RENAME = {
+    "Statuscode": "Event code",
+    "Reasoncode": "Reason code",
+    "final_code": "AEB event code",
+    "Description": "Event description",
+}
+# The downstream import reads these six columns, headerless, in this order. Never change them.
+PLAIN_EXPORT_COLUMNS = ["Event code", "Reason code", "AEB event code", "Event description", "confidence", "source"]
+
+
+def _final_display_frame(df_final):
+    """Step-4 table for display and the explanation export: import columns first, extras kept.
+
+    An extra input column that already carries a display name (e.g. a re-uploaded explanation
+    file's "AEB event code") is suffixed so it cannot be taken for the mapped column."""
+    preferred = list(_DISPLAY_RENAME)
+    extras = [c for c in df_final.columns if c not in preferred]
+    taken = set(_DISPLAY_RENAME.values())
+    rename = dict(_DISPLAY_RENAME)
+    rename.update({c: f"{c} (input)" for c in extras if c in taken})
+    ordered = [c for c in preferred if c in df_final.columns] + extras
+    return df_final[ordered].rename(columns=rename)
+
+
+def _mapping_report_warnings(report) -> list[str]:
+    """English warnings for a Step-4 run that silently lost a mapping signal."""
+    if not report:
+        return []
+    warnings = []
+    if report.get("history_rows") == 0:
+        reason = f" ({report['history_error']})" if report.get("history_error") else ""
+        warnings.append(
+            f"History matching was unavailable for this run{reason}. Every row was mapped without "
+            "historical matches, so review the result before importing."
+        )
+    if report.get("llm_failed"):
+        reason = f" ({report['llm_error']})" if report.get("llm_error") else " (no valid code in the answer)"
+        warnings.append(
+            f"The LLM fallback failed for {report['llm_failed']} of {report['llm_rows']} rows{reason}. "
+            "Those rows keep the pre-LLM code with source llm-failed; review them before importing."
+        )
+    return warnings
+
+
+def _columns_not_in_import(df_display) -> list[str]:
+    """Extra input columns the plain import file leaves out (explanation columns are expected)."""
+    return [c for c in df_display.columns if c not in PLAIN_EXPORT_COLUMNS and c not in EXPLANATION_COLUMNS]
+
 
 def _plain_mapping_csv(df_display) -> bytes:
-    plain = df_display.drop(columns=[c for c in EXPLANATION_COLUMNS if c in df_display.columns])
+    missing = [c for c in PLAIN_EXPORT_COLUMNS if c not in df_display.columns]
+    if missing:
+        raise ValueError(f"The mapping cannot be exported for import: missing column(s) {', '.join(missing)}.")
+    duplicated = [c for c in PLAIN_EXPORT_COLUMNS if list(df_display.columns).count(c) > 1]
+    if duplicated:
+        raise ValueError(f"The mapping cannot be exported for import: duplicate column(s) {', '.join(duplicated)}.")
+    plain = df_display[PLAIN_EXPORT_COLUMNS]
     return plain.to_csv(index=False, header=False, sep=";").encode("utf-8")
 
 
@@ -974,23 +1011,25 @@ if st.session_state.current_step >= 4 and workflow.final_is_current(st.session_s
     st.divider()
     st.header("✅ Step 4: Final Mapping")
 
-    _display_rename = {
-        "Statuscode": "Event code",
-        "Reasoncode": "Reason code",
-        "final_code": "AEB event code",
-        "Description": "Event description",
-    }
-    _preferred_order = ["Statuscode", "Reasoncode", "final_code", "Description"]
-    _df_final = st.session_state.df_final
-    _ordered_cols = [c for c in _preferred_order if c in _df_final.columns] + [
-        c for c in _df_final.columns if c not in _preferred_order
-    ]
-    df_final_display = _df_final[_ordered_cols].rename(columns=_display_rename)
+    for _warning in _mapping_report_warnings(st.session_state.df_final.attrs.get("mapping_report")):
+        st.warning(_warning)
+    df_final_display = _final_display_frame(st.session_state.df_final)
 
     st.dataframe(df_final_display, width="stretch")
 
-    csv_data = _plain_mapping_csv(df_final_display)
-    st.download_button("💾 Download Mapping", csv_data, _final_mapping_filename(st.session_state.get("carrier_identcode")), "text/csv")
+    _not_in_import = _columns_not_in_import(df_final_display)
+    if _not_in_import:
+        st.warning(
+            f"Not in the import file: {', '.join(_not_in_import)}. Download Mapping keeps its six columns; "
+            "these columns are still in the table and in Download with explanation."
+        )
+
+    try:
+        csv_data = _plain_mapping_csv(df_final_display)
+    except ValueError as e:
+        st.error(str(e))
+    else:
+        st.download_button("💾 Download Mapping", csv_data, _final_mapping_filename(st.session_state.get("carrier_identcode")), "text/csv")
     st.download_button(
         "🔍 Download with explanation",
         _explanation_csv(df_final_display),

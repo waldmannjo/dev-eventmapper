@@ -2,7 +2,7 @@
 Explainability columns written by run_mapping_step4 (plan changes 3 and 4):
 
 - needs_review: per-source review rule
-    history-knn  consensus vote share below 0.80
+    history-knn  any dissenting neighbour (not a unanimous 5-of-5 vote)
     emb+ce       gap between best and second-best sigmoid score below 0.05
     emb          always (cross-encoder disabled)
     llm-batch    always (LLM self-reported confidence does not separate good from bad)
@@ -120,8 +120,18 @@ def test_knn_unanimous_vote_needs_no_review():
 
 
 def test_knn_split_vote_needs_review():
-    # 3 x ARR at 1.0, 2 x DEL at 0.95 -> consensus 3/4.9 = 0.61: accepted, but below 0.80
+    # 3 x ARR at 1.0, 2 x DEL at 0.95 -> consensus 3/4.9 = 0.61: accepted, but split
     history = _history(["ARR", "ARR", "ARR", "DEL", "DEL"], [1.0, 1.0, 1.0, 0.95, 0.95])
+    df = _run([HIST_MARKER], history=history)
+
+    assert df.loc[0, "source"] == "history-knn"
+    assert df.loc[0, "final_code"] == "ARR"
+    assert df.loc[0, "needs_review"] == True
+
+
+def test_knn_four_of_five_vote_needs_review():
+    # Offline LOO on unseen descriptions: 4-of-5 votes are right only ~80% of the time.
+    history = _history(["ARR", "ARR", "ARR", "ARR", "DEL"], [1.0, 1.0, 1.0, 1.0, 0.99])
     df = _run([HIST_MARKER], history=history)
 
     assert df.loc[0, "source"] == "history-knn"
