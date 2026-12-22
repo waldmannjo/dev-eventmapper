@@ -192,29 +192,45 @@ CACHE_EMBEDDINGS = os.path.join(CACHE_DIR, "history_embeddings.npy")
 CACHE_DF = os.path.join(CACHE_DIR, "history_df.pkl")
 CACHE_META = os.path.join(CACHE_DIR, "history_cache_meta.json")
 
-def _compute_history_cache_hash():
-    """Compute a version hash from EMB_DIMENSIONS, EMB_MODEL, and history file stats."""
-    if not os.path.exists(HISTORY_FILE):
-        return None
-    stat = os.stat(HISTORY_FILE)
-    # HIST_FORMAT_VERSION must be bumped whenever the history embedding format changes
-    HIST_FORMAT_VERSION = "v2-carrier-prefix"
-    key = f"{EMB_MODEL}:{EMB_DIMENSIONS}:{HIST_FORMAT_VERSION}:{stat.st_mtime}:{stat.st_size}"
-    return hashlib.sha256(key.encode()).hexdigest()
+def _history_texts(rows):
+    # NOTE: the cache key hashes these texts, so a template or normalization change rebuilds the cache.
+    return [f"Carrier shipment event: Description: {normalize_input(str(desc))}" for desc in rows["Description"]]
+
+
+def _compute_history_cache_hash(df_hist, texts):
+    """Key the disk cache on what is cached: model, dimensions, embedded texts and the rows (labels)."""
+    digest = hashlib.sha256(f"{EMB_MODEL}:{EMB_DIMENSIONS}\n".encode())
+    for text in texts:
+        digest.update(text.encode("utf-8") + b"\0")
+    digest.update(pd.util.hash_pandas_object(df_hist, index=True).to_numpy().tobytes())
+    return digest.hexdigest()
+
 
 def embed_history_rows(client, rows):
     """Use the production history prompt for an explicitly selected set of rows."""
-    texts = [
-        f"Carrier shipment event: Description: {normalize_input(str(desc))}"
-        for desc in rows["Description"]
-    ]
-    return embed_texts(client, texts, batch_size=500)
+    return embed_texts(client, _history_texts(rows), batch_size=500)
+
+
+def _read_history_rows():
+    df_hist = pd.read_excel(HISTORY_FILE)
+    if not all(c in df_hist.columns for c in ("Description", "AEB Event Code")):
+        return None
+    df_hist = df_hist.dropna(subset=["Description", "AEB Event Code"])
+    return None if df_hist.empty else df_hist
+
+
+def _write_atomically(path, write):
+    tmp = f"{path}.tmp"
+    with open(tmp, "wb") as f:
+        write(f)
+    os.replace(tmp, path)
 
 
 @st.cache_resource
 def load_history_examples(_client, _record_usage=None):
     """Loads historical mappings and computes their embeddings once.
-    Uses a disk cache (.npy + .pkl) to avoid re-embedding 11k+ texts on cold start.
+    Uses a disk cache (.npy + meta) to avoid re-embedding 11k+ texts on cold start;
+    the cache is valid while its content hash matches the workbook and the embedding text.
 
     Errors propagate: st.cache_resource does not cache exceptions, so a failed
     load (e.g. a rate-limited embedding call) is retried on the next run instead
@@ -222,40 +238,29 @@ def load_history_examples(_client, _record_usage=None):
     if not os.path.exists(HISTORY_FILE):
         return None, None
 
-    current_hash = _compute_history_cache_hash()
+    df_hist = _read_history_rows()
+    if df_hist is None:
+        return None, None
+    texts = _history_texts(df_hist)
+    current_hash = _compute_history_cache_hash(df_hist, texts)
 
-    # Try loading from disk cache
-    if (os.path.exists(CACHE_EMBEDDINGS) and os.path.exists(CACHE_DF)
-            and os.path.exists(CACHE_META)):
+    if os.path.exists(CACHE_EMBEDDINGS) and os.path.exists(CACHE_META):
         with open(CACHE_META, "r") as f:
             meta = json.load(f)
         if meta.get("hash") == current_hash:
-            hist_vecs = np.load(CACHE_EMBEDDINGS)
-            df_hist = pd.read_pickle(CACHE_DF)
-            if not df_hist.empty and len(hist_vecs) == len(df_hist):
+            hist_vecs = np.load(CACHE_EMBEDDINGS, allow_pickle=False)
+            if len(hist_vecs) == len(df_hist):
                 return df_hist, hist_vecs
 
-    # Cache miss — compute from scratch
-    df_hist = pd.read_excel(HISTORY_FILE)
-    req_cols = ['Description', 'AEB Event Code']
-    if not all(c in df_hist.columns for c in req_cols):
-        return None, None
-
-    df_hist = df_hist.dropna(subset=['Description', 'AEB Event Code'])
-
-    if df_hist.empty:
-        return None, None
-
-    hist_vecs, usage = embed_history_rows(_client, df_hist)
+    hist_vecs, usage = embed_texts(_client, texts, batch_size=500)
     if _record_usage is not None:
         _record_usage(usage)
 
-    # Save to disk cache
+    # Meta last: an interrupted write leaves no meta that matches partial files.
     try:
-        np.save(CACHE_EMBEDDINGS, hist_vecs)
-        df_hist.to_pickle(CACHE_DF)
-        with open(CACHE_META, "w") as f:
-            json.dump({"hash": current_hash}, f)
+        _write_atomically(CACHE_EMBEDDINGS, lambda f: np.save(f, hist_vecs))
+        _write_atomically(CACHE_DF, df_hist.to_pickle)  # read by scripts/offline_eval.py
+        _write_atomically(CACHE_META, lambda f: f.write(json.dumps({"hash": current_hash, "rows": len(df_hist)}).encode()))
     except Exception as e:
         print(f"Cache save warning: {e}")
 

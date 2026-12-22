@@ -30,14 +30,63 @@ def tmp_history(tmp_path, monkeypatch):
 
 
 def _embedding_client(fail=False):
+    calls = []
+
     def create(model, input, dimensions=None):
+        calls.append(list(input))
         if fail:
             raise RuntimeError("429 rate limited")
         return SimpleNamespace(
             data=[SimpleNamespace(embedding=[1.0, 0.0]) for _ in input],
             usage=SimpleNamespace(prompt_tokens=len(input)),
         )
-    return SimpleNamespace(embeddings=SimpleNamespace(create=create))
+    return SimpleNamespace(embeddings=SimpleNamespace(create=create), calls=calls)
+
+
+def _load_fresh_process(client):
+    """Load as a new server process would: in-memory cache empty, disk cache kept."""
+    mapper_module.load_history_examples.clear()
+    return mapper_module.load_history_examples(client)
+
+
+def test_unchanged_history_is_loaded_from_disk_cache(tmp_history):
+    _load_fresh_process(_embedding_client())
+    client = _embedding_client()
+
+    df_hist, vectors = _load_fresh_process(client)
+
+    assert client.calls == []
+    assert df_hist["AEB Event Code"].tolist() == ["IOD", "ARR"] and len(vectors) == 2
+
+
+def test_touching_the_history_file_keeps_the_cache(tmp_history):
+    _load_fresh_process(_embedding_client())
+    os.utime(mapper_module.HISTORY_FILE, (1_000_000_000, 1_000_000_000))
+    client = _embedding_client()
+
+    _load_fresh_process(client)
+
+    assert client.calls == []
+
+
+def test_normalization_change_rebuilds_the_cache(tmp_history, monkeypatch):
+    _load_fresh_process(_embedding_client())
+    monkeypatch.setitem(mapper_module.CONTENT_NORMALIZATION, "zugestellt", "delivered")
+    client = _embedding_client()
+
+    _load_fresh_process(client)
+
+    assert client.calls and "delivered" in client.calls[0][0]
+
+
+def test_relabelled_history_row_is_not_served_from_cache(tmp_history):
+    _load_fresh_process(_embedding_client())
+    pd.DataFrame({"Description": ["Zugestellt", "Im Depot"], "AEB Event Code": ["IOD", "HIN"]}).to_excel(
+        mapper_module.HISTORY_FILE, index=False)
+
+    df_hist, _ = _load_fresh_process(_embedding_client())
+
+    assert df_hist["AEB Event Code"].tolist() == ["IOD", "HIN"]
 
 
 def test_failed_history_load_is_retried_on_the_next_run(tmp_history):
