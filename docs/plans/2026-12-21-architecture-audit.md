@@ -10,21 +10,48 @@ Reproducible measurements: `scripts/offline_eval.py knn` (k-NN leave-one-out per
 
 ## Status 2026-12-22
 
+**Resume here (end of session 2026-12-22):**
+- Branch `feat/q1-symmetric-knn` (from `main` @ d461b2c = v2.1.1), **not pushed**. Q1 steps 1 and 2 are implemented and pass acceptance offline (see Next, step 3); steps 1 and 2 ship together.
+- Step 3 passed with the real LLM (see Next, step 3); Q1b (history encoding repair) is implemented on this branch. First task: PR and release.
+- Comparison data for acceptance: `input_examples/final_mapping_explained.csv` (the 74-row LLM run of 2026-12-22, explanation export) and its source document `input_examples/TOF.pdf`; both gitignored and local only, so keep them.
+- OpenAI key: the shell's `OPENAI_API_KEY` is rejected (401 invalid key); the key in the project's gitignored `.env` works.
+
 **Done: Tier 0 integrity fixes I1–I7**, merged in PR #37 (merge commit 5398cc8, live on Streamlit Cloud):
 - I1: plain CSV fixed to `PLAIN_EXPORT_COLUMNS`. Input columns named like an export column get an "(input)" suffix. Step 4 warns which extra columns are not in the import file. Owner decision: warn, keep it a `fix` (nobody relies on a 7th column).
 - I2: post-transform validation. I3: failed history load no longer cached. I4: LLM failures reported, fatal-error circuit breaker, 90 s timeout. I5: only 5-of-5 k-NN votes skip review. I6: TLS workaround in `backend/netcompat.py`. I7: content-keyed history cache.
 - `scripts/offline_eval.py knn|keywords` reproduces the audit's k-NN and keyword measurements, including the residual rows (`knn`).
 
-**Not released yet:** `python scripts/release.py` should propose 2.1.1 (only fix/harden/chore commits).
+**Released as 2.1.1** (PR #39, tag `v2.1.1`, GitHub release published 2026-12-22).
 
 **Real Step-4 run on the branch (2026-12-22):** a trans-o-flex-style status list, 74 rows (SE codes 6–99; probably `input_examples/TOF.pdf`).
 - 74/74 rows went to the LLM (`llm-batch`), 0 `llm-failed`. The new client and failure reporting work against the real API. The history cache was rebuilt once.
-- **History k-NN decided 0 rows**, although 58/74 descriptions are verbatim in the history and 57 of them carry one unanimous code there. The LLM reproduced the history code in 57/57 (the 58th, "Selbstabholer", is a 1:1 INF/ARR tie). Cost: 74 LLM calls and 74 review flags instead of ~17. Probable cause: the query/history template mismatch (Q1); the history loaded, since the LLM cited exact historical examples.
+- **History k-NN decided 0 rows**, although 58/74 descriptions are verbatim in the history and 57 of them carry one unanimous code there. The LLM reproduced the history code in 57/57 (the 58th, "Selbstabholer", is a 1:1 INF/ARR tie). Cost: 74 LLM calls and 74 review flags instead of ~17. Cause: the query/history template mismatch (Q1), confirmed by the probe below; the history loaded, since the LLM cited exact historical examples.
 - Cross-encoder candidate scores were 0.00–0.06 on every row, so every row got the all-32-codes prompt (Q2/Q6 confirmed).
 - Duplicate keys: event codes 7 and 8 appear twice (PDF pages 3 and 6) and reach the import file (Q7 verification flags).
 - The 16 rows without a verbatim history match carry LLM confidence 0.88–0.99 and deserve a domain review, e.g. "Schadensmeldung wegen Beschädigung an Kunde" → WRN, "Ware vernichtet" → UTD (Q4).
 
-**Next: Q1** (symmetric k-NN embedding) on a new branch: embed a description-only query vector in the history template for the history lookup, keeping the structured vector for catalog similarity. Acceptance: re-run the same document and expect ~57 rows as unanimous `history-knn` without review, with unchanged codes. Optionally run a ≈$0.001 probe first that embeds both templates for those descriptions and compares cosines.
+**Q1 probe (2026-12-22, $0.0004, 2,942 embedding tokens).** The 74 rows of the run above (`input_examples/final_mapping_explained.csv`), embedded in both templates against the cached history vectors; the production k-NN decision (top-1 ≥ 0.93, weighted 5-NN consensus ≥ 0.60) replayed offline. Top-1 cosine:
+
+| Query template | min / median / max | ≥ 0.93 |
+|---|---|---|
+| Production (`status code: … reason code: … description: …`) | 0.806 / 0.851 / 0.896 | 0 of 74 |
+| History (`Carrier shipment event: Description: …`) | 0.961 / 1.000 / 1.000 | 74 of 74 |
+
+- **The template mismatch fully explains "k-NN decided 0 rows" (Q1 confirmed).** The 57 verbatim descriptions score ≥ 0.999 in the history template.
+- **History-template k-NN alone misses the target:** it decides 49 of 74 rows, only 21 of them 5-of-5 (no review); 25 LLM calls remain. It decides only 40 of the 57 verbatim rows, because each verbatim description occurs just **1–2 times** in the history, so 3–4 of the 5 voting neighbours are other events and outvote an exact match (e.g. "Komplette Auslieferung" IOD: consensus 0.22).
+- **One wrong k-NN decision:** "Doppelerfassung" is WRN in the history (and from the LLM) but is outvoted to INF at consensus 0.78, which would be accepted.
+- **Exact lookup first fixes both:** look up the normalized description in the history; if it is there with one label, take that label; k-NN in the history template runs only on the rest. On this document: the exact lookup decides 57 rows (57/57 equal to history and LLM), k-NN decides 9 of the remaining 17 (9/9 equal to the LLM, 2 of them 5-of-5), **8 LLM calls instead of 74**, no code changes.
+- **Limits:** one document from a carrier already in the history (best case); an exact lookup does nothing for an unknown carrier, where k-NN in the history template and its voting dilution apply in full. The LLM's codes are not gold labels, so "equal to the LLM" is agreement, not accuracy.
+- **The probe does not calibrate `knn_threshold`; keep 0.93.** Verbatim rows sit at ≥ 0.999, so any cut below that treats them alike; the 16 non-verbatim rows (0.961–0.996) all clear 0.93, so on this document the threshold filters nothing and only the consensus vote decides. History-template scores run closer to 1.0 than production-template scores, so 0.93 is probably more permissive now; whether to move it, and where, needs near-miss wording with gold labels, scored in the production template (Q0).
+- The probe script was a session scratch file and is not in the repo.
+
+**Next: Q1** on branch `feat/q1-symmetric-knn`:
+1. Exact-lookup tier before k-NN: the normalized description (same `normalize_input` as the history texts) found in the history with a single label → that label, new source value `history-exact`, confidence 1.0, not sent to the LLM. **Implemented 2026-12-22** (`tests/test_history_template_knn.py`); `knn_matches` lists the history copies, and exact rows get no description embedding. **Decided 2026-12-22:** an exact match skips review even with a single history copy (`needs_review=False`); a description with conflicting history labels is not an exact match and goes on to k-NN. Revisit once Q0 can measure single-copy precision. The new `source` value reaches the import file, which only stores it (§6 decision 2, settled).
+2. k-NN on a second, description-only query vector in the history template (no history cache rebuild); keep the structured vector for catalog similarity, BM25 and the cross-encoder. `knn_threshold` stays 0.93. **Implemented 2026-12-22** (`tests/test_history_template_knn.py`): the description vector also supplies the LLM's few-shot history examples; rows with a blank description get no history neighbours; one extra embedding call per run, only when the history loaded. Acceptance (step 3) still open.
+3. **Offline acceptance passed 2026-12-22** (real history and embeddings, LLM off via `max_llm_rows: 0`): 57 `history-exact`, 9 `history-knn`, 8 `llm-deferred`; 15 review flags; "Doppelerfassung" WRN by exact lookup; all 66 decided rows equal the LLM run. **With the real LLM** (2026-12-22, gpt-5.4-nano, app `MAPPER_CONFIG`, the run CSV's 74 input rows): 57 exact, 9 k-NN, 8 `llm-batch`, 15 review flags; $0.002 LLM (5,886 in / 626 out tokens). 72/74 codes equal the old run; the 2 changes are LLM rows: "Selbstabholer" ARR→INF (history is a 1:1 INF/ARR tie, both defensible) and "Adressüberprüfung" INF→WAD (history says INF; the new few-shot neighbours surfaced "Hold for Address Verification" → WAD).
+
+**Q1b — history encoding (found during acceptance):** 128 of 10,982 history descriptions are mojibake (UTF-8 read as cp1252, e.g. `AdressÃ¼berprÃ¼fung`); a cp1252/latin-1 round trip repairs all 128. 11 TOF rows have their only verbatim history copy in mojibake form, so the exact lookup misses them (these are most of the audit's "16 non-verbatim" rows). On a repaired history the exact lookup decides **68 of 74** rows; all 11 newly exact codes equal the old LLM run, including "Adressüberprüfung" INF. Repair in `_read_history_rows` or in the workbook; it changes the history texts, so the content-keyed cache rebuilds once (~$0.03). **Implemented 2026-12-22** in `_read_history_rows` (`_repair_mojibake`, `tests/test_history_encoding.py`); on the real workbook it changes exactly the 128 garbled rows and none of the 166 correctly encoded non-ASCII rows. `scripts/offline_eval.py` and `scripts/validate_phase1.py` read the workbook directly and still see the garbled text. **Offline check on the repaired history** (LLM off): 68 `history-exact`, 3 `history-knn`, 3 left for the LLM, **6 review flags**; all 71 decided rows equal the old LLM run; "Adressüberprüfung" is INF by exact lookup. The cache rebuild cost 217,846 embedding tokens (~$0.03). Building the exact index normalizes the ~11k history descriptions on every run (~1 s). Acceptance: re-run the same document → ~57 rows by exact lookup, ~9 by history-template k-NN, ~8 LLM calls; "Doppelerfassung" stays WRN; no code differs from the LLM run of 2026-12-22. Review flags: ~15 of 74 (7 non-unanimous k-NN, 8 LLM) instead of 74; 53 of the 57 exact rows rest on a single history copy.
+4. Recalibrating `knn_threshold` (and the consensus rule) is a follow-up gated on Q0.
 
 **Open:**
 - Does the downstream import accept duplicate (event code, reason code) pairs?
@@ -146,7 +173,7 @@ Benefits are maintainability and measurability, not accuracy: Streamlit-free tes
 ## 6. Decisions only the owner can make
 
 1. **GPT-6 default** (C1): "always latest" vs today's deliberate opt-in. Recommend: one `validate_phase1` run with luna vs nano, then switch.
-2. **Downstream contract for `confidence` and `source`:** they are columns of the headerless import. Q3, a calibrated confidence, an "abstain" outcome or new source values change import *data* even with 6 columns — check with the import owner.
+2. **Downstream contract for `confidence` and `source`:** they are columns of the headerless import. **Settled for `source` 2026-12-22:** the import only stores it and nothing downstream reads it, so new values such as `history-exact` are safe. Q3, a calibrated confidence or an "abstain" outcome change import *data* even with 6 columns — check with the import owner.
 3. **Code conventions** (Q4): catalog definitions vs historical labelling, per code.
 4. ~~**Extra columns** (I1): strip silently vs warn vs block.~~ **Decided 2026-12-22:** warn in Step 4 and keep the six-column file; nobody relies on a 7th column, so it is a `fix`.
 5. **Matrix semantics** (Q7): marker set, footnote asterisks (`02*`).

@@ -29,12 +29,13 @@ The `backend/` package contains the core logic, organized by workflow step:
 
 The mapper uses a multi-stage approach:
 
-1. **Historical k-NN Matching**: Direct lookup from 11k+ historical mappings (`examples/CES_Umschlüsselungseinträge_all.xlsx`). Threshold: 0.93 cosine similarity.
-2. **Semantic Search**: OpenAI `text-embedding-3-large` embeddings (1024 dims) for similarity scoring
-3. **BM25 Lexical Scoring**: `rank-bm25` keyword matching, combined 70% embeddings + 30% BM25
-4. **Keyword Boost**: Extracts keywords from AEB code descriptions, boosts scores by 10% per match (capped at 50%)
-5. **Cross-Encoder Re-Ranking**: Multilingual model (`mmarco-mMiniLMv2-L12-H384-v1`) re-ranks top-10 candidates
-6. **LLM Fallback**: GPT model with few-shot retrieval for low-confidence cases (below configurable threshold)
+1. **Exact History Lookup**: a description that, after `normalize_input`, occurs in the history with a single label takes that label (`source` `history-exact`, confidence 1.0, no review, no LLM); conflicting labels fall through to k-NN. History descriptions stored as mojibake (UTF-8 read as cp1252/latin-1) are repaired on load (`_repair_mojibake`).
+2. **Historical k-NN Matching**: Similarity lookup in 11k+ historical mappings (`examples/CES_Umschlüsselungseinträge_all.xlsx`). Threshold: 0.93 cosine similarity. The query is the description alone in the history's own template (`_history_texts`), so query and history vectors are comparable; status and reason codes go only into catalog similarity, BM25 and the cross-encoder. Rows without a description get no history neighbours.
+3. **Semantic Search**: OpenAI `text-embedding-3-large` embeddings (1024 dims) for similarity scoring
+4. **BM25 Lexical Scoring**: `rank-bm25` keyword matching, combined 70% embeddings + 30% BM25
+5. **Keyword Boost**: Extracts keywords from AEB code descriptions, boosts scores by 10% per match (capped at 50%)
+6. **Cross-Encoder Re-Ranking**: Multilingual model (`mmarco-mMiniLMv2-L12-H384-v1`) re-ranks top-10 candidates
+7. **LLM Fallback**: GPT model with few-shot retrieval for low-confidence cases (below configurable threshold)
 
 Key optimizations:
 - **Batch embedding** (500 texts/batch) to reduce API calls
