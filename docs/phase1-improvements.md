@@ -111,9 +111,9 @@ MAPPER_CONFIG = {
 pytest tests/ -v
 ```
 
-**Validate on real data:**
+**Validate on real data** (LLM off, ~1 cent; without `--max-llm-rows 0` the LLM rows cost real tokens, see `scripts/README.md`):
 ```bash
-python scripts/validate_phase1.py
+python scripts/validate_phase1.py --max-llm-rows 0
 ```
 
 ---

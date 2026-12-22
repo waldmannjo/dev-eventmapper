@@ -61,3 +61,39 @@ def test_validation_passes_train_only_index_and_hides_truth_from_mapper():
     assert report["automatic_error_rate"] == 0
     assert report["history_embedding_usage"] == raw_usage
     assert decisions["expected_code"].tolist() == ["IOD", "HIN"]
+
+
+def test_cached_embedding_client_sends_only_unknown_texts():
+    from types import SimpleNamespace
+
+    from backend.mapper import EMB_DIMENSIONS, EMB_MODEL
+    from scripts.validate_phase1 import CachedEmbeddingClient
+
+    api = Mock(api_key="k")
+    api.embeddings.create.return_value = SimpleNamespace(
+        data=[SimpleNamespace(embedding=[0.0, 1.0])], usage=SimpleNamespace(prompt_tokens=7),
+    )
+    client = CachedEmbeddingClient(api, ["known"], [np.array([1.0, 0.0])])
+    resp = client.embeddings.create(model=EMB_MODEL, input=["known", "new", "new"], dimensions=EMB_DIMENSIONS)
+    assert api.embeddings.create.call_args.kwargs["input"] == ["new"]
+    assert [list(e.embedding) for e in resp.data] == [[1.0, 0.0], [0.0, 1.0], [0.0, 1.0]]
+    assert resp.usage.prompt_tokens == 7
+    assert (client.served, client.embedded, client.api_key) == (1, 1, "k")
+
+    api.embeddings.create.reset_mock()
+    resp = client.embeddings.create(model=EMB_MODEL, input=["known"], dimensions=EMB_DIMENSIONS)
+    api.embeddings.create.assert_not_called()
+    assert resp.usage.prompt_tokens == 0
+
+
+def test_validation_passes_the_given_mapper_config():
+    train = pd.DataFrame({"Description": ["Collected"], "AEB Event Code": ["PUP"]})
+    validation = pd.DataFrame({"Description": ["Delivered"], "AEB Event Code": ["IOD"]})
+    mapped = pd.DataFrame({"final_code": ["IOD"], "source": ["history-knn"], "needs_review": [False]})
+    config = {"knn_threshold": 0.93, "max_llm_rows": 0}
+    with patch("scripts.validate_phase1.embed_history_rows", return_value=(np.zeros((1, 2)), {})), \
+         patch("scripts.validate_phase1.run_mapping_step4", return_value=(mapped, {})) as mapper:
+        report, _ = run_validation(Mock(), train, validation, model_name="m", config=config)
+    assert mapper.call_args.kwargs["config"] is config
+    assert report["unreviewed_error_rate"] == 0
+    assert report["per_source"]["history-knn"]["unreviewed_accuracy"] == 1.0
