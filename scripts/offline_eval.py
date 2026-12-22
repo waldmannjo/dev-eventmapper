@@ -188,8 +188,8 @@ def pipeline_metrics(df, vectors, normalized, knn_cfg, neighbour_cache=None):
         correct = decided & (pred == labels)
         # Production's own review rule; it gets no candidates for history-exact/-knn rows.
         unreviewed = np.array([
-            (e or k) and not _needs_review("history-exact" if e else "history-knn", 1.0 if e else c, [], n)
-            for e, k, c, n in zip(exact, knn, consensus, exact_copies)
+            (e or k) and not _needs_review("history-exact" if e else "history-knn", 1.0 if e else c, [])
+            for e, k, c in zip(exact, knn, consensus)
         ])
         knn_unreviewed = knn & unreviewed
 
@@ -198,7 +198,6 @@ def pipeline_metrics(df, vectors, normalized, knn_cfg, neighbour_cache=None):
             "decided_precision": _rate(correct, decided),
             "exact_rate": _rate(exact),
             "exact_precision": _rate(correct, exact),
-            "exact_unreviewed_precision": _rate(correct, exact & unreviewed),
             "knn_rate": _rate(knn),
             "knn_precision": _rate(correct, knn),
             "knn_unreviewed_precision": _rate(correct, knn_unreviewed),
@@ -211,7 +210,7 @@ def pipeline_metrics(df, vectors, normalized, knn_cfg, neighbour_cache=None):
         }
         if scenario == "seen":
             # Rows whose description has exactly one other copy: the closest proxy for
-            # production's single-copy exact match (reviewed: EXACT_REVIEW_MIN_COPIES).
+            # production's single-copy exact match (decided 2026-12-22 to skip review).
             single = exact & (exact_copies == 1)
             m["exact_single_copy_rate"] = _rate(single)
             m["exact_single_copy_precision"] = _rate(correct, single)
@@ -257,8 +256,6 @@ def print_pipeline(report, show_pairs=False):
             if show_pairs:
                 for desc, codes in pairs:
                     print(f"    {'/'.join(codes)}  {desc}")
-        if scenario == "seen":
-            print(f"  history-exact without review (2+ copies) precision {m['exact_unreviewed_precision']:.4f}")
         print(f"  history-knn   {m['knn_rate']:.3f}  precision {m['knn_precision']:.4f}  "
               f"(unreviewed {m['knn_unreviewed_precision']:.4f}, reviewed {m['knn_reviewed_precision']:.4f})")
         print(f"  unreviewed    {m['unreviewed_rate']:.3f}  precision {m['unreviewed_precision']:.4f}  "

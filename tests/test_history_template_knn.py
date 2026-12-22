@@ -157,9 +157,7 @@ def test_no_history_means_no_description_embedding():
 
 # --- Q1 step 1: exact lookup before k-NN ------------------------------------
 # A description found verbatim (after normalize_input) in the history with a single
-# label takes that label: source "history-exact", confidence 1.0, no LLM. It skips
-# review only with 2+ agreeing history copies: descriptions with exactly two copies
-# carry different codes ~10% of the time (audit Q0, offline_eval.py pipeline).
+# label takes that label: source "history-exact", confidence 1.0, no review, no LLM.
 # Conflicting history labels are not an exact match; the row goes on to k-NN.
 
 def _history_with(descriptions, codes):
@@ -176,22 +174,7 @@ def test_exact_description_takes_the_history_label():
     assert df.loc[0, "source"] == "history-exact"
     assert df.loc[0, "final_code"] == "DEL"
     assert df.loc[0, "confidence"] == 1.0
-
-
-def test_single_copy_exact_match_needs_review():
-    history = _history_with(["Zustellung erfolgt", "Ware beschädigt"], ["DEL", "WRN"])
-    df, _, _, _ = _run([DESCRIPTION], history=history, hits=set())
-
-    assert df.loc[0, "source"] == "history-exact"
-    assert df.loc[0, "needs_review"] == True
-
-
-def test_exact_match_with_two_agreeing_copies_skips_review():
-    history = _history_with(["Zustellung erfolgt", "zustellung ERFOLGT", "Ware beschädigt"], ["DEL", "DEL", "WRN"])
-    df, _, _, _ = _run([DESCRIPTION, "Ware beschädigt"], history=history, hits=set())
-
-    assert df["source"].tolist() == ["history-exact", "history-exact"]
-    assert df["needs_review"].tolist() == [False, True]
+    assert df.loc[0, "needs_review"] == False
 
 
 def test_exact_match_compares_normalized_descriptions():

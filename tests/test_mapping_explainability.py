@@ -2,7 +2,7 @@
 Explainability columns written by run_mapping_step4 (plan changes 3 and 4):
 
 - needs_review: per-source review rule
-    history-exact only with a single history copy (audit Q0; tested in test_history_template_knn.py)
+    history-exact never (decided 2026-12-22; tested in test_history_template_knn.py)
     history-knn  any dissenting neighbour (not a unanimous 5-of-5 vote)
     emb+ce       gap between best and second-best sigmoid score below 0.05
     emb          always (cross-encoder disabled)
