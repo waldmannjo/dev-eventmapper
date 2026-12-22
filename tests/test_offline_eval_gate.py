@@ -1,8 +1,8 @@
 """Offline eval gate (audit Q0): free regression floors on the Step-4 signals.
 
-Runs scripts/offline_eval.py on the real history: no OpenAI calls, ~25 s.
+Runs scripts/offline_eval.py on the real history: no OpenAI calls, ~20 s.
 Opt-in: `pytest -m eval` (a plain `pytest tests/` reports these as skipped).
-Skips when the history cache in examples/ is missing or stale.
+The pipeline checks skip when the history cache in examples/ is missing or stale.
 
 Floors are the values measured on 2026-12-22 (10,978 supported history rows,
 k-NN 0.93 / k 5 / consensus 0.60) minus a small slack, not targets. A change that

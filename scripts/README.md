@@ -39,7 +39,8 @@ reimplemented here, so changes to the mapper's own k-NN code need `validate_phas
 
 **Gate:** `pytest -m eval` (`tests/test_offline_eval_gate.py`, ~20 s) asserts
 floors on the `pipeline` and `keywords` metrics. A plain `pytest tests/` lists
-these tests as skipped. They skip with a reason when the cache is missing or stale.
+these tests as skipped. The 11 pipeline checks skip with a reason when the cache is
+missing or stale; the 4 keyword checks read the workbook and always run.
 
 ## validate_phase1.py
 
