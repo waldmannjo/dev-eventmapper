@@ -664,7 +664,7 @@ pytest tests/ -v</pre>
         <span class="r-no">5</span>
         <div class="r-main">
           <h3>LLM fallback</h3>
-          <p>Only the genuinely-unsure rows. GPT decides with top-3 candidates, few-shot history, and a contrastive example — async, up to 15 concurrent.</p>
+          <p>Only the genuinely-unsure rows. GPT decides from all 32 code definitions and the 5 most similar history rows, with the answer limited to the 32 codes — one request per row, async, up to 15 concurrent.</p>
         </div>
         <div class="r-exit">final<br><span class="src">llm-batch</span></div>
       </div>

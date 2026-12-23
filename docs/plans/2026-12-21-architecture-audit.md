@@ -10,7 +10,25 @@ Reproducible measurements: `scripts/offline_eval.py knn` (k-NN leave-one-out per
 
 ## Status 2026-12-22
 
-**Resume here (end of session 2026-12-22):**
+**Resume here (end of session 2026-12-23):**
+- **Q2 done (branch `feat/q2-llm-fallback-prompt`, PR pending):** the LLM fallback now sends every row the same static prefix (conventions + all 32 codes with definitions), its top-5 history neighbours with code and cosine, and a strict `json_schema` (`code` = enum of the 32). Definition sets live in `backend/code_definitions.py`; `MAPPER_CONFIG["llm_definition_set"]` picks one. Design: [2026-12-22-q2-llm-fallback-prompt-design.md](2026-12-22-q2-llm-fallback-prompt-design.md), plan: [2026-12-22-q2-llm-fallback-prompt.md](2026-12-22-q2-llm-fallback-prompt.md).
+  - **A/B on the Q0 step-3a split** (1,179 LLM rows, gpt-6-luna, `MAPPER_CONFIG`; acceptance rule fixed before the runs). Non-LLM rows identical in every run.
+
+    | Run | LLM-row acc. | Discordant (base/arm) | McNemar p | Holdout acc. / macro-F1 | Cost | Worst code |
+    |---|---|---|---|---|---|---|
+    | Baseline (old prompt, parity run) | 59.5% | | | 74.3% / 0.648 | $0.165 | |
+    | A0 (old prompt rerun, noise floor) | 59.5% | 31/31 | 1.0 | 74.3% / 0.640 | $0.162 | OFD −5.9 |
+    | A1 `catalog` | 63.0% | 62/104 | 0.0014 | 76.3% / 0.666 | $0.139 | ITR −10.7, ERR −10.3 ✗ |
+    | **A2 `catalog-no-keywords`** | **64.4%** | 54/112 | 8e-6 | **77.0% / 0.674** | **$0.125** | ITR −7.1, IOD −6.8, ERR −6.4 |
+
+  - **Decision: A2 ships, `catalog-no-keywords` is the default.** It is the only arm that met all four rules (beat the baseline beyond the A0 noise floor at p < 0.05; 0 invalid-code `llm-failed`; cost ≤ 3× baseline; no code with ≥ 20 rows down > 10 points). A2 vs A1 alone: 64.4% vs 63.0%, p = 0.08.
+  - **Noise:** A0 flipped 62 of 1,179 LLM rows (5.3%) with an unchanged prompt; per-code swings reach 6 points on ~30-row codes. Picking the better of two arms makes the effective α ≈ 0.10; A2 also passes at 0.025.
+  - **Per code (A2 vs baseline):** WAD 39% → 89% (the WAD→UTD confusion is gone), MPW +16, INF +7, UTD +8. **ERR drops in both arms** (−10.3 / −6.4), so it is likely real, not noise — a Q4 candidate. INF↔WRN remains the top confusion (~50 rows).
+  - **Cost:** the prompt is longer (A2 ≈ 1,310 input tokens per row, `catalog` ≈ 2,450), but 92% of input tokens came from the prompt cache (gpt-6-luna cached input $0.01 vs $0.10 per 1M), so A2 is 24% cheaper than the old prompt. Pre-flight probe: top-level `instructions` are cached as a prefix on gpt-6-luna; only each row's ~35-token tail is a cache write. Cached tokens are reported as `cached_input_tokens`; the app's cost display still charges them at the full input rate (conservative; follow-up).
+  - **Calibration (A2):** confidence ≥ 0.95 covers 372 rows at 83.1%; 0.85–0.95 444 at 62.8%; below 0.85 363 at ~47%. Every LLM decision stays `needs_review`.
+  - **Real Step-4 run in the app (2026-12-23):** the 74 TOF rows from `input_examples/final_mapping_explained.csv` via "Test: Direct Mapping": 68 `history-exact`, 3 `history-knn`, 3 `llm-batch`, 0 `llm-failed`, 6 flagged for review; all 74 codes equal the 2026-12-22 run; Step-4 LLM cost $0.0009.
+  - Tools: `validate_phase1.py --definitions`, `scripts/compare_validation_runs.py` (paired comparison, McNemar, per-code deltas, tokens incl. cached, `LLM Error:` lines by kind). Raw outputs (gitignored): `input_examples/validate_phase1_q2_2026-12-22_{a0,a1,a2}.{csv,json,err}`.
+  - **Next:** Q4 (catalog vs history conventions, domain owner) now matters, since definitions reach the LLM: add a `conventions` set (catalog-no-keywords + "Use for / Not for" lines for INF/WRN/ERR, ETA/INF, WAD/UTD …) and rerun the same A/B against A2. Q3 (route 3/5 and 4/5 k-NN bands to the Q2 prompt) is unblocked.
 - Q1 (exact lookup + description-only k-NN) and Q1b (history encoding repair) are merged in PR #40 and released as v2.2.0 (PR #41).
 - GPT-6 Luna is the default model for every step, then Terra and Sol; GPT-5.x stays selectable, marked outdated (§6 decision 1, PR #42), released as v2.3.0 (PR #43). Checked on TOF.pdf, then in the Q0 parity run (step 3c below): Luna beats nano on the same LLM rows.
 - **Q0 steps 1–2 merged** in PR #45 (merge faec30e, no release); step 3a merged in PR #47 (merge e2d672f). Step 3 is done:
@@ -30,7 +48,7 @@ Reproducible measurements: `scripts/offline_eval.py knn` (k-NN leave-one-out per
     - **The LLM tier is the weak link for new wording (Q2 evidence):** about 40% of LLM answers are wrong. The top confusions are INF→ERR/WRN/ITR/CUS, WRN→DEL/INF/ERR and WAD→UTD, mostly at the INF/WRN/ERR boundary.
     - Saved locally (gitignored): `input_examples/validate_phase1_parity_2026-12-22_<model>.{csv,json,err}`. The JSON of the nano run starts after 330 `LLM Error: Connection error.` lines, which the mapper prints to stdout.
   - **Q0 is complete.** Next roadmap item: Q2 (LLM fallback prompt). Recalibrating `knn_threshold` (Q1 item 4) was gated on Q0 and is now unblocked; it stays an owner decision.
-- Next roadmap item after Q0, in §3 order: Q2 (LLM fallback prompt). Q1 removes the LLM path only for descriptions the history already knows; unknown carriers still go through k-NN dilution and the weak all-32-codes prompt.
+- After Q0, in §3 order, came Q2 (LLM fallback prompt), done 2026-12-23: see the top of this block. Q1 removes the LLM path only for descriptions the history already knows; since Q2, unknown wording gets all 32 definitions and the top-5 history rows instead of the weak all-32-codes prompt.
 - Comparison data for acceptance: `input_examples/final_mapping_explained.csv` (the 74-row LLM run of 2026-12-22, explanation export) and its source document `input_examples/TOF.pdf`; both gitignored and local only, so keep them.
 - OpenAI key: the shell's `OPENAI_API_KEY` is rejected (401 invalid key); the key in the project's gitignored `.env` works.
 
