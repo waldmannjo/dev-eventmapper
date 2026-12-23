@@ -14,10 +14,13 @@ from backend import workflow
 from backend.mapper import HISTORY_FILE, CACHE_EMBEDDINGS, CACHE_DF, CACHE_META
 from backend.loader import MAX_TEXT_CHARS
 
-VERSION = "2.3.0"
+VERSION = "2.4.0"
 
 # Newest first. The top key must equal VERSION (tests/test_release.py).
 CHANGELOG = {
+    "2.4.0": [
+        "Better AI mapping for event texts the history does not know: the AI fallback in Step 4 now sees every AEB event code with its definition and the five most similar historical mappings, and can only answer with a valid AEB code. On a held-out test it chose the right code for 64% of these rows instead of 59%, at about a quarter less cost, because the repeated part of each request comes from OpenAI's prompt cache. The cost panel now prices those cached tokens at their lower rate.",
+    ],
     "2.3.0": [
         "GPT-6 Luna is now the default model in every step, followed by GPT-6.1 Terra and GPT-6.2 Sol. Luna costs half of the previous default, GPT-5.4 nano, per input token and 60% less per output token. The GPT-5.x models stay selectable at the bottom of each model list, marked (outdated).",
     ],
