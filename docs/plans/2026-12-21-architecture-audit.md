@@ -11,7 +11,7 @@ Reproducible measurements: `scripts/offline_eval.py knn` (k-NN leave-one-out per
 ## Status 2026-12-22
 
 **Resume here (end of session 2026-12-23):**
-- **Q2 done (merged in PR #50, not yet released):** the LLM fallback now sends every row the same static prefix (conventions + all 32 codes with definitions), its top-5 history neighbours with code and cosine, and a strict `json_schema` (`code` = enum of the 32). Definition sets live in `backend/code_definitions.py`; `MAPPER_CONFIG["llm_definition_set"]` picks one. Design: [2026-12-22-q2-llm-fallback-prompt-design.md](2026-12-22-q2-llm-fallback-prompt-design.md), plan: [2026-12-22-q2-llm-fallback-prompt.md](2026-12-22-q2-llm-fallback-prompt.md).
+- **Q2 done (merged in PR #50, released as v2.4.0):** the LLM fallback now sends every row the same static prefix (conventions + all 32 codes with definitions), its top-5 history neighbours with code and cosine, and a strict `json_schema` (`code` = enum of the 32). Definition sets live in `backend/code_definitions.py`; `MAPPER_CONFIG["llm_definition_set"]` picks one. Design: [2026-12-22-q2-llm-fallback-prompt-design.md](2026-12-22-q2-llm-fallback-prompt-design.md), plan: [2026-12-22-q2-llm-fallback-prompt.md](2026-12-22-q2-llm-fallback-prompt.md).
   - **A/B on the Q0 step-3a split** (1,179 LLM rows, gpt-6-luna, `MAPPER_CONFIG`; acceptance rule fixed before the runs). Non-LLM rows identical in every run.
 
     | Run | LLM-row acc. | Discordant (base/arm) | McNemar p | Holdout acc. / macro-F1 | Cost | Worst code |
