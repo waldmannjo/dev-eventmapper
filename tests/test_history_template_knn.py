@@ -126,9 +126,12 @@ def test_llm_few_shot_examples_come_from_the_description_vector():
     _run([DESCRIPTION], history=history, hits={_history_text(DESCRIPTION)},
          llm_create=llm, threshold=1.01)
 
-    examples = llm.call_args.kwargs["input"].split("Historical examples")[1]
-    assert examples.count("Input 'hist input") == 3
-    assert "distractor" not in examples
+    lines = llm.call_args.kwargs["input"].split(mapper_module.NEIGHBOUR_HEADING)[1].strip().splitlines()
+    # The description's neighbours lead; the distractors, which sit on the structured
+    # vector, rank only by their (low) description cosine.
+    assert all("| hist input" in line for line in lines[:3])
+    distractors = [line for line in lines if "distractor" in line]
+    assert all(float(line.split(" | ")[1]) < 0.5 for line in distractors)
 
 
 def test_blank_description_gets_no_knn_decision():

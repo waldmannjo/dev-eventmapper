@@ -35,7 +35,7 @@ The mapper uses a multi-stage approach:
 4. **BM25 Lexical Scoring**: `rank-bm25` keyword matching, combined 70% embeddings + 30% BM25
 5. **Keyword Boost**: Extracts keywords from AEB code descriptions, boosts scores by 10% per match (capped at 50%)
 6. **Cross-Encoder Re-Ranking**: Multilingual model (`mmarco-mMiniLMv2-L12-H384-v1`) re-ranks top-10 candidates
-7. **LLM Fallback**: GPT model with few-shot retrieval for low-confidence cases (below configurable threshold)
+7. **LLM Fallback**: for rows below the confidence threshold, one request per row (`classify_single_row`). The static prefix (`instructions`, built by `build_fallback_prompt`) holds labelling conventions and all 32 codes with the definitions of `MAPPER_CONFIG["llm_definition_set"]` (`backend/code_definitions.py`; default `catalog-no-keywords`), so it is served from the prompt cache after the first request. The per-row input holds the carrier row and its top-5 history neighbours with code and cosine. A strict `json_schema` limits `code` to the 32 catalog codes. The cross-encoder shortlist is not sent; every LLM decision is flagged for review.
 
 Key optimizations:
 - **Batch embedding** (500 texts/batch) to reduce API calls
@@ -79,6 +79,7 @@ MAPPER_CONFIG = {
     "top_k_prefilter": 10,            # Top-K candidates for cross-encoder
     "embedding_weight": 0.7,          # Embedding similarity weight
     "bm25_weight": 0.3,              # BM25 lexical weight
+    "llm_definition_set": "catalog-no-keywords",  # LLM fallback definitions (backend/code_definitions.py)
 }
 ```
 
@@ -123,7 +124,7 @@ Entry point: `run_mapping_step4()` in `backend/mapper.py`. Adjust `CROSS_ENCODER
 ## Testing
 
 ```bash
-# Run all tests (~385 tests, ~25s; the eval gate is skipped)
+# Run all tests (~420 tests, ~25s; the eval gate is skipped)
 pytest tests/ -v
 
 # Offline eval gate on the real history (free, ~20s; needs the examples/history_* cache)

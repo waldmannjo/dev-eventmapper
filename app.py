@@ -116,26 +116,35 @@ MODEL_CONFIG = {
     "gpt-5.5-2026-04-23": {"desc": "Flagship model for coding and agentic tasks with configurable reasoning effort.", "cost": "Input: $5, Output: $30", "outdated": True},
 }
 
-# Standard short-context uncached rates per 1M tokens. GPT-6 rates checked on 2026-12-21.
+# Standard short-context rates per 1M tokens. GPT-6 rates checked on 2026-12-21; gpt-6-luna's
+# cached_input rate on 2026-12-22. Models without cached_input charge cached tokens at the input rate.
 PRICING = {
     "gpt-5.4-nano-2026-03-17": {"input": 0.20,  "output": 1.25},
     "gpt-5.4-mini-2026-03-17": {"input": 0.75,  "output": 4.50},
     "gpt-5.4-2026-03-05":      {"input": 2.50,  "output": 15.00},
     "gpt-5.5-2026-04-23":      {"input": 5.00,  "output": 30.00},
-    "gpt-6-luna":             {"input": 0.10,  "output": 0.50},
+    "gpt-6-luna":             {"input": 0.10,  "output": 0.50, "cached_input": 0.01},
     "gpt-6.1-terra":          {"input": 1.00,  "output": 5.00},
     "gpt-6.2-sol":            {"input": 2.00,  "output": 10.00},
     "text-embedding-3-large":  {"input": 0.13,  "output": 0.00},
 }
 
 
-def _make_usage(input_tokens: int, output_tokens: int, model: str) -> dict:
-    """Compute a UsageDict from raw token counts and model name."""
+def _make_usage(input_tokens: int, output_tokens: int, model: str, cached_input_tokens: int = 0) -> dict:
+    """Compute a UsageDict from raw token counts and model name.
+
+    `cached_input_tokens` is the part of `input_tokens` served from the prompt cache.
+    It is charged at the model's verified `cached_input` rate; a model without one
+    charges it at the full input rate. Cache writes are not priced separately."""
     rates = PRICING.get(model, {"input": 0.0, "output": 0.0})
-    cost = (input_tokens * rates["input"] + output_tokens * rates["output"]) / 1_000_000
+    cached_rate = rates.get("cached_input", rates["input"])
+    uncached = input_tokens - cached_input_tokens
+    cost = (uncached * rates["input"] + cached_input_tokens * cached_rate
+            + output_tokens * rates["output"]) / 1_000_000
     return {
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
+        "cached_input_tokens": cached_input_tokens,
         "cost_usd": cost,
         "model": model,
     }
@@ -145,8 +154,8 @@ def _add_step_cost(costs, step, raw_usage):
     charge = _make_usage(**raw_usage)
     previous = costs.get(step)
     if previous:
-        for field in ("input_tokens", "output_tokens", "cost_usd"):
-            charge[field] += previous[field]
+        for field in ("input_tokens", "output_tokens", "cached_input_tokens", "cost_usd"):
+            charge[field] += previous.get(field, 0)
     costs[step] = charge
 
 
@@ -290,6 +299,7 @@ MAPPER_CONFIG = {
     "bm25_weight": 0.3,
     "ce_batch_pairs": 2048,
     "cache_catalog_embeddings": True,
+    "llm_definition_set": "catalog-no-keywords",  # = code_definitions.DEFAULT_DEFINITION_SET (Q2 A/B winner)
 }
 
 # Save-to-History is off until history ingestion has a review step: LLM self-reported

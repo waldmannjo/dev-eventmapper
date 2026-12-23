@@ -132,18 +132,22 @@ def test_run_llm_batch_async_returns_tuple():
     from backend.mapper import run_llm_batch_async
     from codes import CODES
 
+    from backend.code_definitions import get_definitions
+
     mock_usage_obj = Mock()
     mock_usage_obj.input_tokens = 50
     mock_usage_obj.output_tokens = 10
+    mock_usage_obj.input_tokens_details = None
 
     mock_resp = Mock()
+    mock_resp.status = "completed"
     mock_resp.output_text = '{"code": "' + CODES[0][0] + '", "reasoning": "test"}'
     mock_resp.usage = mock_usage_obj
 
     async def fake_create(**kwargs):
         return mock_resp
 
-    tasks = [{"index": 0, "text": "test", "candidates": [], "hist_str": ""}]
+    tasks = [{"index": 0, "text": "test", "neighbours": []}]
 
     with patch("backend.mapper.AsyncOpenAI") as mock_async_cls:
         mock_async_client = Mock()
@@ -151,12 +155,13 @@ def test_run_llm_batch_async_returns_tuple():
         mock_async_cls.return_value = mock_async_client
 
         results, raw_usage = asyncio.run(
-            run_llm_batch_async("fake-key", tasks, "gpt-5.4-nano-2026-03-17")
+            run_llm_batch_async("fake-key", tasks, "gpt-5.4-nano-2026-03-17", get_definitions("catalog"))
         )
 
     assert len(results) == 1
     assert raw_usage["input_tokens"] == 50
     assert raw_usage["output_tokens"] == 10
+    assert raw_usage["cached_input_tokens"] == 0
     assert raw_usage["model"] == "gpt-5.4-nano-2026-03-17"
 
 
@@ -258,3 +263,35 @@ def test_backend_default_model_is_gpt6_luna(function):
     module_name, name = function.rsplit(".", 1)
     func = getattr(importlib.import_module(module_name), name)
     assert inspect.signature(func).parameters["model_name"].default == "gpt-6-luna"
+
+
+def test_cached_tokens_cost_full_rate_without_a_verified_cached_rate():
+    from app import _make_usage
+    plain = _make_usage(1_000_000, 0, "gpt-6.1-terra")
+    cached = _make_usage(1_000_000, 0, "gpt-6.1-terra", cached_input_tokens=600_000)
+    assert plain["cached_input_tokens"] == 0
+    assert cached["cached_input_tokens"] == 600_000
+    assert cached["cost_usd"] == plain["cost_usd"]
+
+
+def test_luna_cached_tokens_cost_its_cached_rate():
+    # gpt-6-luna: $0.10 input, $0.01 cached input per 1M (OpenAI pricing page, 2026-12-22)
+    from app import _make_usage
+    usage = _make_usage(1_000_000, 0, "gpt-6-luna", cached_input_tokens=600_000)
+    assert usage["cost_usd"] == pytest.approx(0.4 * 0.10 + 0.6 * 0.01)
+
+
+def test_q2_ab_run_is_priced_at_its_real_cost():
+    # A2 run of the Q2 A/B: 1,665,419 input (1,533,760 cached), 192,814 output tokens.
+    from app import _make_usage
+    usage = _make_usage(1_665_419, 192_814, "gpt-6-luna", cached_input_tokens=1_533_760)
+    assert usage["cost_usd"] == pytest.approx(0.1249, abs=1e-4)
+
+
+def test_add_step_cost_sums_cached_tokens():
+    from app import _add_step_cost
+    costs = {}
+    _add_step_cost(costs, "step4_llm", {"input_tokens": 10, "output_tokens": 1, "model": "gpt-6-luna", "cached_input_tokens": 4})
+    _add_step_cost(costs, "step4_llm", {"input_tokens": 10, "output_tokens": 1, "model": "gpt-6-luna"})
+    assert costs["step4_llm"]["cached_input_tokens"] == 4
+    assert costs["step4_llm"]["input_tokens"] == 20
