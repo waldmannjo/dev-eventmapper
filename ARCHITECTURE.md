@@ -124,7 +124,7 @@ Entry point: `run_mapping_step4()` in `backend/mapper.py`. Adjust `CROSS_ENCODER
 ## Testing
 
 ```bash
-# Run all tests (~385 tests, ~25s; the eval gate is skipped)
+# Run all tests (~420 tests, ~25s; the eval gate is skipped)
 pytest tests/ -v
 
 # Offline eval gate on the real history (free, ~20s; needs the examples/history_* cache)

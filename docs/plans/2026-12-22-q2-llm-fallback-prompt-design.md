@@ -1,6 +1,6 @@
 # Q2 — LLM fallback prompt rewrite (design)
 
-Roadmap item Q2 in [2026-12-21-architecture-audit.md](2026-12-21-architecture-audit.md). Status: approved 2026-12-22; implemented and A/B-tested on branch `feat/q2-llm-fallback-prompt`. Result: `catalog-no-keywords` ships as the default (results in the audit's status block).
+Roadmap item Q2 in [2026-12-21-architecture-audit.md](2026-12-21-architecture-audit.md). Status: approved 2026-12-22; implemented and A/B-tested 2026-12-22/23. Result: `catalog-no-keywords` ships as the default (results in the audit's status block).
 
 ## Why
 

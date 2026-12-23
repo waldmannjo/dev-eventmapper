@@ -93,9 +93,9 @@ Most of the runtime is the cross-encoder on CPU.
 Paired comparison of two `validate_phase1.py --decisions` files on the same split,
 e.g. a prompt change against a baseline. It scores both runs on the rows the
 *baseline* sent to the LLM (`llm-batch`/`llm-failed`), reports both accuracies, the
-discordant pairs with McNemar's exact p, per-code accuracy (codes with ≥ 20 rows),
-the arm's `llm-failed` count, and how many non-LLM rows differ (should be 0 on the
-same split). It refuses runs whose rows are not aligned.
+discordant pairs with McNemar's exact p, per-code accuracy (codes with ≥ 20 rows;
+`--min-support N` changes that), the arm's `llm-failed` count, and how many non-LLM
+rows differ (should be 0 on the same split). It refuses runs whose rows are not aligned.
 
 ```bash
 python scripts/compare_validation_runs.py base.csv arm.csv --json arm.json --cached-rate 0.025
@@ -103,4 +103,4 @@ python scripts/compare_validation_runs.py base.csv arm.csv --json arm.json --cac
 
 `--json` adds the arm's Step-4 LLM tokens (incl. cached) and cost at `app.py`'s
 `PRICING`; cached tokens are charged at `--cached-rate` (USD per million) if given,
-else at the full input rate.
+else at the model's `cached_input` rate, else at the full input rate.
