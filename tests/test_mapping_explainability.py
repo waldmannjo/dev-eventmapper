@@ -370,3 +370,9 @@ def test_fallback_uses_the_configured_definition_set():
          config={"llm_definition_set": "catalog-no-keywords"})
     instructions = create.call_args.kwargs["instructions"]
     assert "Keywords:" not in instructions and f"- {LLM_CODE} (" in instructions
+
+
+def test_fallback_without_config_uses_the_default_set():
+    create = AsyncMock(return_value=_llm_response({"code": LLM_CODE, "confidence": 0.9}))
+    _run(["clearwin row"], threshold=1.0, ce_logits=CLEAR, llm_create=create)
+    assert "Keywords:" not in create.call_args.kwargs["instructions"]

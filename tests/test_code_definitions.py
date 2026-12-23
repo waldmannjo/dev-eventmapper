@@ -36,3 +36,11 @@ def test_get_definitions_returns_the_named_set():
 def test_unknown_set_names_the_valid_ones():
     with pytest.raises(ValueError, match="catalog-no-keywords"):
         get_definitions("catlog")
+
+
+def test_default_set_is_the_q2_ab_winner_everywhere():
+    # Q2 A/B 2026-12-22: catalog-no-keywords was the only arm that met all four rules.
+    from backend.code_definitions import DEFAULT_DEFINITION_SET
+    from scripts.offline_eval import app_mapper_config
+    assert DEFAULT_DEFINITION_SET == "catalog-no-keywords"
+    assert app_mapper_config()["llm_definition_set"] == DEFAULT_DEFINITION_SET

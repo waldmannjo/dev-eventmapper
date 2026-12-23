@@ -30,7 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from backend.mapper import (CACHE_DF, CACHE_EMBEDDINGS, EMB_DIMENSIONS, EMB_MODEL, HISTORY_FILE, _history_texts,
                             _repair_mojibake, embed_history_rows, normalize_input, run_mapping_step4)
 from codes import CODES
-from backend.code_definitions import DEFINITION_SETS
+from backend.code_definitions import DEFAULT_DEFINITION_SET, DEFINITION_SETS
 from scripts.offline_eval import app_mapper_config, cache_problem
 
 _TRUTH = "AEB Event Code"
@@ -205,7 +205,7 @@ def main():
         "validation_rows": len(validation),
         "model": args.model,
         "llm_threshold": args.threshold,
-        "llm_definition_set": config.get("llm_definition_set", "catalog"),
+        "llm_definition_set": config.get("llm_definition_set", DEFAULT_DEFINITION_SET),
         "mapper_config": config,
     }
     if args.prepare_only:

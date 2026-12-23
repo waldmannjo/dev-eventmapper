@@ -16,6 +16,12 @@ DEFINITION_SETS = {
 }
 
 
+# Chosen by the Q2 A/B (2026-12-22, audit): the only arm that met all four acceptance
+# rules. app.py's MAPPER_CONFIG must name the same set (it stays a literal there,
+# because scripts parse MAPPER_CONFIG from app.py with ast.literal_eval).
+DEFAULT_DEFINITION_SET = "catalog-no-keywords"
+
+
 def get_definitions(name):
     """Return the definition set called `name`; raise ValueError for an unknown name."""
     try:

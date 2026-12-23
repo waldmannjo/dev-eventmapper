@@ -294,7 +294,7 @@ MAPPER_CONFIG = {
     "bm25_weight": 0.3,
     "ce_batch_pairs": 2048,
     "cache_catalog_embeddings": True,
-    "llm_definition_set": "catalog",  # backend/code_definitions.py; set by the Q2 A/B
+    "llm_definition_set": "catalog-no-keywords",  # = code_definitions.DEFAULT_DEFINITION_SET (Q2 A/B winner)
 }
 
 # Save-to-History is off until history ingestion has a review step: LLM self-reported

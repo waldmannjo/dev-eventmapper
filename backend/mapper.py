@@ -20,7 +20,7 @@ import streamlit as st  # For model caching
 
 from codes import CODES
 from rank_bm25 import BM25Okapi
-from backend.code_definitions import get_definitions
+from backend.code_definitions import DEFAULT_DEFINITION_SET, get_definitions
 from backend.synonyms import CONTENT_NORMALIZATION
 
 # Konfiguration
@@ -648,7 +648,7 @@ def run_mapping_step4(client, df, model_name, threshold: float = 0.60, progress_
         "top_k_prefilter": 10,
         "embedding_weight": 0.7,
         "bm25_weight": 0.3,
-        "llm_definition_set": "catalog",
+        "llm_definition_set": DEFAULT_DEFINITION_SET,
     }
     if config:
         default_config.update(config)
