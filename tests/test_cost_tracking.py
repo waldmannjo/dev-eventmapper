@@ -265,13 +265,27 @@ def test_backend_default_model_is_gpt6_luna(function):
     assert inspect.signature(func).parameters["model_name"].default == "gpt-6-luna"
 
 
-def test_make_usage_carries_cached_tokens_without_changing_cost():
+def test_cached_tokens_cost_full_rate_without_a_verified_cached_rate():
     from app import _make_usage
-    plain = _make_usage(1_000_000, 0, "gpt-6-luna")
-    cached = _make_usage(1_000_000, 0, "gpt-6-luna", cached_input_tokens=600_000)
+    plain = _make_usage(1_000_000, 0, "gpt-6.1-terra")
+    cached = _make_usage(1_000_000, 0, "gpt-6.1-terra", cached_input_tokens=600_000)
     assert plain["cached_input_tokens"] == 0
     assert cached["cached_input_tokens"] == 600_000
     assert cached["cost_usd"] == plain["cost_usd"]
+
+
+def test_luna_cached_tokens_cost_its_cached_rate():
+    # gpt-6-luna: $0.10 input, $0.01 cached input per 1M (OpenAI pricing page, 2026-12-22)
+    from app import _make_usage
+    usage = _make_usage(1_000_000, 0, "gpt-6-luna", cached_input_tokens=600_000)
+    assert usage["cost_usd"] == pytest.approx(0.4 * 0.10 + 0.6 * 0.01)
+
+
+def test_q2_ab_run_is_priced_at_its_real_cost():
+    # A2 run of the Q2 A/B: 1,665,419 input (1,533,760 cached), 192,814 output tokens.
+    from app import _make_usage
+    usage = _make_usage(1_665_419, 192_814, "gpt-6-luna", cached_input_tokens=1_533_760)
+    assert usage["cost_usd"] == pytest.approx(0.1249, abs=1e-4)
 
 
 def test_add_step_cost_sums_cached_tokens():

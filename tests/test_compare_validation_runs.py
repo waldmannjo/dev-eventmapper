@@ -71,11 +71,11 @@ def test_llm_cost_charges_cached_tokens_at_the_given_rate(tmp_path):
     path = tmp_path / "arm.json"
     path.write_text("LLM Error: Connection error.\n" + json.dumps(report, indent=2), encoding="utf-8")
     parsed = _read_report(path)
-    full = llm_cost(parsed)
-    cheap = llm_cost(parsed, cached_rate=0.01)
-    # gpt-6-luna: $0.10 in / $0.50 out per million (app.PRICING)
-    assert full["cost_usd"] == pytest.approx(0.10 + 0.05)
-    assert cheap["cost_usd"] == pytest.approx(0.04 + 0.006 + 0.05)
+    default = llm_cost(parsed)
+    override = llm_cost(parsed, cached_rate=0.10)
+    # gpt-6-luna in app.PRICING: $0.10 in, $0.01 cached, $0.50 out per million
+    assert default["cost_usd"] == pytest.approx(0.04 + 0.006 + 0.05)
+    assert override["cost_usd"] == pytest.approx(0.10 + 0.05)
 
 
 def test_llm_errors_in_the_report_are_counted_by_kind(tmp_path):

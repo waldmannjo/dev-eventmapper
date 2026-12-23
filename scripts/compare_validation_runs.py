@@ -9,7 +9,8 @@ runs (same split, same free tiers); differing ones are counted.
 
 --json reads the arm's validate_phase1.py report (stdout) and adds its Step-4 LLM
 tokens and cost at app.py's PRICING rates (cached input tokens at --cached-rate when
-given, otherwise at the full input rate) and its `LLM Error:` lines by kind
+given, else at the model's cached_input rate, else at the full input rate) and its
+`LLM Error:` lines by kind
 (connection, incomplete, other).
 """
 import argparse
@@ -113,7 +114,7 @@ def llm_cost(report, cached_rate=None):
     tokens_in = usage.get("input_tokens", 0)
     cached = usage.get("cached_input_tokens", 0)
     output = usage.get("output_tokens", 0)
-    cached_price = rates["input"] if cached_rate is None else cached_rate
+    cached_price = rates.get("cached_input", rates["input"]) if cached_rate is None else cached_rate
     cost = ((tokens_in - cached) * rates["input"] + cached * cached_price + output * rates["output"]) / 1_000_000
     return {"model": model, "input_tokens": tokens_in, "cached_input_tokens": cached,
             "output_tokens": output, "cost_usd": cost, "cached_rate_usd_per_m": cached_price}
